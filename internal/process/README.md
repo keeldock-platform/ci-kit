@@ -61,3 +61,9 @@ fixed tool-control value; inherited or enabling values are refused.
 Windows additionally retains exactly INCLUDE, LIB, LIBPATH and the x64/ARM64
 MSVC target linker variables set by trusted tool preparation. No arbitrary Cargo
 prefix, Rust flags, wrapper or workflow-channel inheritance is admitted.
+
+The approved native Windows tool layout also supplies `PROGRAMDATA=C:\ProgramData`.
+Win32-OpenSSH requires that variable during startup, including version queries.
+Ambient values are ignored and explicit overrides must equal that fixed value;
+the variable is absent and refused on other operating systems. SystemRoot and
+windir retain their existing ordinary-system-variable handling.

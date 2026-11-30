@@ -70,3 +70,56 @@ func TestMSVCBuildEnvironmentSurvivesOnlyOnWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsOpenSSHSystemEnvironmentIsFixedAndCredentialFree(t *testing.T) {
+	t.Setenv("SystemRoot", `C:\Windows`)
+	t.Setenv("windir", `C:\Windows`)
+	t.Setenv("ProgramData", "must-not-inherit")
+	for _, name := range []string{"SOURCE_READ_01", "GITHUB_OUTPUT", "ACTIONS_RUNTIME_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_TRACE"} {
+		t.Setenv(name, "must-disappear")
+	}
+	values, err := environmentFor(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	for _, pair := range values {
+		key, value, _ := strings.Cut(pair, "=")
+		canonical := strings.ToUpper(key)
+		if _, exists := found[canonical]; exists {
+			t.Fatal("duplicate Windows environment key", key)
+		}
+		found[canonical] = value
+		if value == "must-disappear" || value == "must-not-inherit" {
+			t.Fatal("ambient authority/config root inherited", key)
+		}
+	}
+	for key, want := range map[string]string{"SYSTEMROOT": `C:\Windows`, "WINDIR": `C:\Windows`, "PROGRAMDATA": `C:\ProgramData`} {
+		if found[key] != want {
+			t.Fatal("Windows startup variable lost", key)
+		}
+	}
+	for _, name := range []string{"ProgramData", "PROGRAMDATA", "programdata"} {
+		if _, err := environmentFor(map[string]string{name: `C:\ProgramData`}, true); err != nil {
+			t.Fatal("fixed ProgramData refused", name, err)
+		}
+		for _, bad := range []string{"", `D:\untrusted`, "C:\\ProgramData\n"} {
+			if _, err := environmentFor(map[string]string{name: bad}, true); err == nil {
+				t.Fatal("noncanonical ProgramData accepted", name)
+			}
+		}
+		if _, err := environmentFor(map[string]string{name: `C:\ProgramData`}, false); err == nil {
+			t.Fatal("Windows-only root accepted on another OS", name)
+		}
+	}
+	nonWindows, err := environmentFor(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range nonWindows {
+		key, _, _ := strings.Cut(pair, "=")
+		if strings.EqualFold(key, "ProgramData") {
+			t.Fatal("Windows root leaked to another OS")
+		}
+	}
+}

@@ -36,12 +36,12 @@ type Result struct {
 	ExitCode                  int
 	Interrupted, ExitObserved bool
 	// CaptureComplete means both private streams copied and their files closed cleanly.
-	CaptureComplete           bool `json:"-"`
-	Signal                    string
-	TimedOut, Overflow        bool
-	StdoutPath, StderrPath    string
-	Started, Ended            time.Time
-	CleanupComplete           bool
+	CaptureComplete        bool `json:"-"`
+	Signal                 string
+	TimedOut, Overflow     bool
+	StdoutPath, StderrPath string
+	Started, Ended         time.Time
+	CleanupComplete        bool
 }
 
 // SafePath rejects traversal and every symlink component, including the root.
@@ -97,8 +97,21 @@ func environmentFor(extra map[string]string, windows bool) ([]string, error) {
 			env[key(k)] = v
 		}
 	}
+	// The approved native Windows tool layout uses C:\ProgramData. Win32-OpenSSH
+	// requires this even for -V, before it can initialise diagnostics. Do not
+	// inherit a caller-controlled search/configuration root.
+	if windows {
+		env["PROGRAMDATA"] = `C:\ProgramData`
+	}
 	fixed := map[string]string{"CARGO_NET_OFFLINE": "true", "RUSTUP_AUTO_INSTALL": "0", "npm_config_offline": "true", "npm_config_update_notifier": "false", "NPM_CONFIG_AUDIT": "false", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "NX_DAEMON": "false", "NX_CACHE_PROJECT_GRAPH": "false", "NX_NO_CLOUD": "true", "NX_SKIP_NX_CACHE": "true", "NX_INTERACTIVE": "false", "NX_NATIVE_COMMAND_RUNNER": "false", "NX_LOAD_DOT_ENV_FILES": "false", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_TERMINAL_PROMPT": "0"}
 	for k, v := range extra {
+		if windows && strings.EqualFold(k, "PROGRAMDATA") {
+			if v != `C:\ProgramData` {
+				return nil, ErrInvalid
+			}
+			env["PROGRAMDATA"] = v
+			continue
+		}
 		if k == "KD_CI_SIMULATOR_UDID" || k == "ANDROID_SERIAL" {
 			if !validDevice(k, v) {
 				return nil, ErrInvalid
@@ -393,11 +406,15 @@ func run(parent context.Context, s Spec, authority map[string]string) (res Resul
 	}
 	if e = stdout.Close(); e != nil {
 		res.CaptureComplete = false
-		if ret == nil { ret = ErrCapture }
+		if ret == nil {
+			ret = ErrCapture
+		}
 	}
 	if e = stderr.Close(); e != nil {
 		res.CaptureComplete = false
-		if ret == nil { ret = ErrCapture }
+		if ret == nil {
+			ret = ErrCapture
+		}
 	}
 	return res, ret
 }
