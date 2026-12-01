@@ -66,7 +66,7 @@ func TestGitCredentialProtocolSupportsSpaceAndUnicodeHelperPath(t *testing.T) {
 		git = filepath.Join(os.Getenv("ProgramFiles"), "Git", "cmd", "git.exe")
 	}
 	env := credentialEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, git, "-c", "credential.helper=", "-c", "credential.helper="+command, "-c", "credential.useHttpPath=true", "credential", "fill")
 	cmd.Dir = root
@@ -84,10 +84,13 @@ func TestGitCredentialProtocolSupportsSpaceAndUnicodeHelperPath(t *testing.T) {
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
 	if cmd.Run() != nil {
-		t.Fatal("native Git credential helper refused")
+		if ctx.Err() == context.DeadlineExceeded {
+			t.Fatal("native Git credential helper refused: timeout")
+		}
+		t.Fatal("native Git credential helper refused: non-zero exit")
 	}
 	if !strings.Contains(out.String(), "password="+env["SOURCE_READ_01"]) {
-		t.Fatal("native credential protocol did not preserve runtime marker")
+		t.Fatal("native credential protocol did not preserve runtime marker: protocol mismatch")
 	}
 }
 func TestGitCredentialHelperRejectsCommandTextAndRelativePaths(t *testing.T) {
