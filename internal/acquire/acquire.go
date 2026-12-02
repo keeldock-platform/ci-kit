@@ -181,25 +181,7 @@ func (c *Checkout) fetch(ctx context.Context, r Request, s Source, sha, base str
 	return nil
 }
 func (c *Checkout) Close() error {
-	if c == nil {
-		return nil
-	}
-	if c.Root == "" && c.ownedRoot == "" {
-		return nil
-	}
-	if c.ownedRoot == "" || c.Root != c.ownedRoot {
-		return ErrRefused
-	}
-	if _, e := process.SafePath(c.Root, "."); e != nil {
-		return ErrRefused
-	}
-	if e := os.RemoveAll(c.Root); e != nil {
-		return ErrRefused
-	}
-	c.Root = ""
-	c.ownedRoot = ""
-	c.Sources = nil
-	return nil
+	return c.CloseWithMetrics(nil)
 }
 func smallInt(n int) string {
 	if n == 0 {
