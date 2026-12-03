@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { builtinModules } = require('node:module');
-const fileRead = /(?:^|\.)(?:readFileSync|readFile|createReadStream|open|openSync|readdir|readdirSync|readJson|readJsonFile)$/;
+const fileRead = /(?:^|\.)(?:readFileSync|readFile|createReadStream|open|openSync|readdir|readdirSync|readJson|readJsonFile|read|readv|readSync|readvSync|readLines|readableWebStream)$/;
 
 function extract(request) {
   const bytes = fs.readFileSync(request.compiler);

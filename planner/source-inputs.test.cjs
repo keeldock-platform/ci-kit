@@ -84,3 +84,12 @@ test('filesystem API aliases, promises and streams cannot silently omit a read',
     + 'await readFile(new URL("../data/a.json", import.meta.url));', 'data/a.json': '{}' }));
   assert.ok(result.facts.some(f => f.input === 'data/a.json'));
 });
+
+
+test('FileHandle parameters cannot silently hide reads', () => {
+  for (const operation of ['read', 'readv', 'readLines', 'readableWebStream', 'readFile']) {
+    const result = extract(request({ 'alpha/test.ts':
+      `export function consume(handle) { return handle.${operation}(); }` }));
+    assert.ok(result.unknown.length, operation);
+  }
+});
