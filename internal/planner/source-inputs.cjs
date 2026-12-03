@@ -35,12 +35,13 @@ function extract(request) {
     const home = packages.get(suffix.slice(0, count).join('/'));
     return home ? path.join(home, ...suffix.slice(count)) : normalized;
   };
+  const directories = sourceDirectories(sources, root);
   const host = {
     fileExists: name => sources.has(virtual(name)),
     readFile: name => sources.get(virtual(name)),
     directoryExists: name => path.basename(name) === 'node_modules'
       || (path.basename(path.dirname(name)) === 'node_modules' && path.basename(name).startsWith('@'))
-      || [...sources.keys()].some(file => file.startsWith(virtual(name) + '/')),
+      || directories.has(virtual(name)),
     getDirectories: () => [],
     getCurrentDirectory: () => root,
     realpath: virtual,
@@ -80,6 +81,20 @@ function extract(request) {
   return { facts, unknown };
 }
 
+function sourceDirectories(sources, root) {
+  const directories = new Set();
+  for (const file of sources.keys()) {
+    let directory = path.dirname(file);
+    while (directory.startsWith(root)) {
+      directories.add(directory);
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+  }
+  return directories;
+}
+
 function configurationOptions(ts, sources, root, host, options) {
   const configurations = new Map();
   return file => {
@@ -110,6 +125,13 @@ function visitFile(state) {
   const resolveImport = (node, spec) => {
     const resolution = ts.resolveModuleName(spec, source.fileName, options, host).resolvedModule;
     if (!resolution) {
+      if (spec.startsWith('.')) {
+        const literal = path.resolve(path.dirname(source.fileName), spec);
+        if (host.fileExists(literal)) {
+          emit(name, literal, 'module-data');
+          return;
+        }
+      }
       const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
       if (spec.startsWith('.') || spec.startsWith('/') || packages.has(pkg) || !external.has(pkg)) {
         issue(name, `unresolved import: ${spec}`);
@@ -159,6 +181,14 @@ function visitFile(state) {
     }
     if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
       issue(name, `environment input: ${node.name.text}`);
+    }
+    if (ts.isPropertyAccessExpression(node) && node.getText(source) === 'process.env') {
+      issue(name, 'environment object input');
+    }
+    if (ts.isElementAccessExpression(node) && node.expression.getText(source) === 'process'
+      && value(node.argumentExpression) === 'env') issue(name, 'environment object input');
+    if (ts.isNewExpression(node) && node.expression.getText(source) === 'Function') {
+      issue(name, 'dynamic source execution');
     }
     ts.forEachChild(node, visit);
   };

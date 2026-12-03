@@ -2,6 +2,10 @@ package planner
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/keeldock-platform/ci-kit/internal/catalog"
@@ -57,5 +61,49 @@ func TestAuditMissingParserCannotClaimCompleteGraph(t *testing.T) {
 	report := Audit(context.Background(), root, []catalog.Unit{u}, AuditOptions{})
 	if report.Complete || len(report.Findings) == 0 {
 		t.Fatalf("missing tool passed: %+v", report)
+	}
+}
+
+func TestAuditUnknownInputBroadensPlannerProjection(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "rust-toolchain.toml", []byte("[toolchain]\nchannel='1.99.1'"))
+	writeFixture(t, root, "alpha/src/lib.rs", []byte(`fn f() { std::env::var("INPUT"); }`))
+	u := unitOnly("plugin-alpha", "alpha", "linux-debian")
+	_, reason := projectWithAudit(context.Background(), root, []catalog.Unit{u},
+		Options{Audit: &AuditOptions{}})
+	if reason != "unresolved source inputs" {
+		t.Fatalf("unknown did not broaden: %s", reason)
+	}
+}
+
+func TestRustSyntaxDistinguishesInputsFromCommentsAndStrings(t *testing.T) {
+	tool, err := exec.LookPath("ast-grep")
+	if err != nil {
+		t.Fatal("provision the reviewed Rust syntax parser", err)
+	}
+	bytes, err := os.ReadFile(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	source := "// include_str!(\"comment.txt\")\n" +
+		"const DECOY: &str = r#\"include_str!(\"string.txt\")\"#;\n" +
+		"const REAL: &str = include_str!(\"../fixture.json\");\n" +
+		"fn f() { std::env::var(\"INPUT\"); }\n"
+	writeFixture(t, root, "alpha/src/lib.rs", []byte(source))
+	a := &graphAudit{root: root, opts: AuditOptions{
+		Executables:      map[string]string{"ast-grep": tool},
+		RustParserSHA256: fmt.Sprintf("%x", sha256.Sum256(bytes)),
+	}}
+	ctx := context.WithValue(context.Background(), toolRegistryKey{}, a.opts.Executables)
+	ctx = context.WithValue(ctx, sourceRootKey{}, root)
+	ctx = context.WithValue(ctx, auditKey{}, a)
+	auditRust(ctx, root, map[string]string{"alpha/src/lib.rs": ""},
+		func(string) string { return "plugin-alpha" })
+	if len(a.actual) != 1 || a.actual[0].Input != "alpha/fixture.json" {
+		t.Fatalf("syntax extraction failed or included a decoy: %+v / %+v", a.actual, a.unknown)
+	}
+	if len(a.unknown) != 1 || a.unknown[0].Reason != "runtime environment input" {
+		t.Fatalf("environment input lost: %+v", a.unknown)
 	}
 }

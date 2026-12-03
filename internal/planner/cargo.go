@@ -87,6 +87,9 @@ func (a *graphAudit) cargoFacts(data []byte, owner func(string) string) []string
 		}
 		paths[pkg.ID] = filepath.ToSlash(rel)
 		manifests = append(manifests, pkg.ManifestPath)
+		for _, config := range a.configs {
+			a.record(owner(paths[pkg.ID]), owner(config), paths[pkg.ID], config, "cargo-config")
+		}
 	}
 	for _, node := range metadata.Resolve.Nodes {
 		from := paths[node.ID]

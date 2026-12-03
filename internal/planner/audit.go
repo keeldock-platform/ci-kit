@@ -24,6 +24,7 @@ var sourceParser []byte
 type AuditOptions struct {
 	Executables              map[string]string
 	Compiler, CompilerSHA256 string
+	RustParserSHA256         string
 }
 
 // SourceEdge is an independently observed dependency or input, with private provenance.
@@ -47,6 +48,7 @@ type auditKey struct{}
 type graphAudit struct {
 	cargoBlocked bool
 	planning     bool
+	configs      []string
 	root         string
 	opts         AuditOptions
 	actual       []SourceEdge
@@ -148,6 +150,9 @@ func (r *AuditReport) declarations(u catalog.Unit, check string, declared []stri
 func auditJavaScript(ctx context.Context, root string, files map[string]string,
 	owner func(string) string) {
 	a := ctx.Value(auditKey{}).(*graphAudit)
+	if !hasJavaScript(files) {
+		return
+	}
 	compiler, err := approvedExecutable(root, "compiler", a.opts.Compiler)
 	if err != nil || len(a.opts.CompilerSHA256) != 64 {
 		a.unresolved(".", "missing trusted source parser")
@@ -190,18 +195,14 @@ func auditJavaScript(ctx context.Context, root string, files map[string]string,
 	}
 }
 
-func auditText(ctx context.Context, rel string, raw []byte, owner func(string) string) {
-	a, _ := ctx.Value(auditKey{}).(*graphAudit)
-	if a == nil {
-		return
-	}
-	for _, fact := range sourceinput.Reads(rel, string(raw)) {
-		if fact.Unknown != "" {
-			a.unresolved(rel, fact.Unknown)
-		} else {
-			a.record(owner(rel), owner(fact.Path), rel, fact.Path, fact.Kind)
+func hasJavaScript(files map[string]string) bool {
+	for file := range files {
+		if slices.Contains([]string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+			".mts", ".cts"}, filepath.Ext(file)) {
+			return true
 		}
 	}
+	return false
 }
 
 func (a *graphAudit) configuration(file, rel string) error {
@@ -212,6 +213,7 @@ func (a *graphAudit) configuration(file, rel string) error {
 	if !cargo && !toolchain {
 		return nil
 	}
+	a.configs = append(a.configs, rel)
 	raw, err := readBounded(file, 1<<20)
 	if err != nil {
 		return err
@@ -223,6 +225,36 @@ func (a *graphAudit) configuration(file, rel string) error {
 	if unsafe {
 		a.unresolved(rel, "executable Cargo configuration is unclassified")
 		a.cargoBlocked = true
+	}
+	return nil
+}
+
+func (a *graphAudit) source(file, rel string, files map[string]string,
+	owner func(string) string) error {
+	ext := filepath.Ext(file)
+	if _, exists := files[rel]; !exists {
+		files[rel] = ""
+		if ext == ".json" {
+			files[rel] = "{}"
+		}
+	}
+	if ext == ".py" || ext == ".sh" || ext == ".go" ||
+		ext == ".mts" || ext == ".cts" || strings.HasPrefix(filepath.Base(file), "tsconfig") {
+		raw, err := readBounded(file, 1<<20)
+		if err != nil {
+			return err
+		}
+		for _, fact := range sourceinput.Reads(rel, string(raw)) {
+			if fact.Unknown != "" {
+				a.unresolved(rel, fact.Unknown)
+			} else {
+				a.record(owner(rel), owner(fact.Path), rel, fact.Path, fact.Kind)
+			}
+		}
+		if ext == ".mts" || ext == ".cts" ||
+			strings.HasPrefix(filepath.Base(file), "tsconfig") {
+			files[rel] = string(raw)
+		}
 	}
 	return nil
 }

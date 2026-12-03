@@ -12,10 +12,11 @@ type Read struct {
 	Path, Kind, Unknown string
 }
 
-var include = regexp.MustCompile(`\b(include_str|include_bytes|include)!\s*\(\s*"([^"\n]+)"\s*\)`)
+var include = regexp.MustCompile(
+	`(?s)^\s*(?:std::)?(include_str|include_bytes|include)!\s*\(\s*"([^"\n]+)"\s*\)\s*$`)
 var environment = regexp.MustCompile(`\b(?:option_env|env)!\s*\(\s*"([^"\n]+)"`)
 var rerun = regexp.MustCompile(`cargo(?::|::)rerun-if-changed=([^"\n{}]+)`)
-var dynamic = regexp.MustCompile(`\b(?:include_str|include_bytes|include)!\s*\(`)
+var dynamic = regexp.MustCompile(`^\s*(?:std::)?(?:include_str|include_bytes|include)!\s*\(`)
 var fsRead = regexp.MustCompile(`\b(?:fs::(?:read_to_string|read|read_dir)|File::open)\s*\(`)
 var literalRead = regexp.MustCompile(
 	`\b(?:fs::(?:read_to_string|read|read_dir)|File::open)\s*\(\s*"([^"\n]+)"`)
@@ -24,7 +25,8 @@ var envRead = regexp.MustCompile(`(?:std::)?env::(?:var|var_os)\s*\(`)
 // Reads retains dynamic operations as unknowns; literal includes are relative to their source.
 func Reads(file, source string) []Read {
 	if !strings.HasSuffix(file, ".rs") {
-		if strings.HasSuffix(file, ".py") || strings.HasSuffix(file, ".sh") {
+		if strings.HasSuffix(file, ".py") || strings.HasSuffix(file, ".sh") ||
+			strings.HasSuffix(file, ".go") {
 			return []Read{{Unknown: "non-module executable input language requires classification"}}
 		}
 		return nil
@@ -50,15 +52,24 @@ func Reads(file, source string) []Read {
 	if envRead.MatchString(source) {
 		result = append(result, Read{Unknown: "runtime environment input"})
 	}
+	if strings.Contains(source, "std::env") && !envRead.MatchString(source) {
+		result = append(result, Read{Unknown: "environment import needs input classification"})
+	}
 	for _, match := range rerun.FindAllStringSubmatch(source, -1) {
 		result = append(result, Read{Path: path.Join(path.Dir(file), match[1]),
 			Kind: "cargo-rerun-input"})
+	}
+	if strings.Contains(source, "rerun-if-env-changed=") {
+		result = append(result, Read{Unknown: "build environment input"})
 	}
 	for _, match := range literalRead.FindAllStringSubmatch(source, -1) {
 		result = append(result, Read{Unknown: "cwd-relative file input: " + match[1]})
 	}
 	if len(fsRead.FindAllStringIndex(source, -1)) > len(literalRead.FindAllStringIndex(source, -1)) {
 		result = append(result, Read{Unknown: "dynamic Rust filesystem input"})
+	}
+	if strings.Contains(source, "::fs") && !fsRead.MatchString(source) {
+		result = append(result, Read{Unknown: "filesystem import needs input classification"})
 	}
 	return result
 }

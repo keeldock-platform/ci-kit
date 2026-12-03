@@ -422,15 +422,9 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 			}
 			sourceFiles[rel] = string(raw)
 		}
-		if audit != nil && (ext == ".rs" || ext == ".py" || ext == ".sh" ||
-			strings.HasPrefix(d.Name(), "tsconfig")) {
-			raw, e := readBounded(p, 1<<20)
-			if e != nil {
-				return e
-			}
-			auditText(ctx, rel, raw, owner)
-			if strings.HasPrefix(d.Name(), "tsconfig") {
-				sourceFiles[rel] = string(raw)
+		if audit != nil {
+			if err := audit.source(p, rel, sourceFiles, owner); err != nil {
+				return err
 			}
 		}
 		if d.Name() != "package.json" {
@@ -486,6 +480,7 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 	}
 	if audit != nil {
 		auditJavaScript(ctx, root, sourceFiles, owner)
+		auditRust(ctx, root, sourceFiles, owner)
 	} else {
 		imports := importProjection{root: root, projection: &projection, units: byID,
 			edges: edges, resolved: resolvedPackages, files: sourceFiles, packages: packages,
