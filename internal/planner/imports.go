@@ -76,34 +76,36 @@ func importedNames(source, specifier string) []string {
 }
 
 func packageTargets(request packageImport) ([]string, string) {
-	names := importedNames(request.Source, request.Specifier)
-	if len(names) == 0 {
-		return []string{request.Root}, ""
-	}
-	entry, ok := packageEntry(request.Root, request.Files)
+	entry, ok := packageEntry(request.Root, request.Specifier, request.Files)
 	if !ok {
 		return nil, "unresolved package export"
 	}
-	source := request.Files[entry]
-	targets := []string{}
-	for _, name := range names {
-		target, ok := exportedTarget(entry, source, name, request.Files)
-		if !ok {
-			return nil, "unresolved package export"
-		}
-		targets = append(targets, target)
-	}
+	targets, reason := moduleTargets(request.Source, request.Specifier, entry, request.Files)
 	slices.Sort(targets)
-	return slices.Compact(targets), ""
+	return slices.Compact(targets), reason
 }
 
-func packageEntry(root string, files map[string]string) (string, bool) {
+func packageEntry(root, specifier string, files map[string]string) (string, bool) {
+	key, ok := packageSubpath(specifier)
+	if !ok {
+		return "", false
+	}
 	var pkg struct {
 		Main, Module, Types string
 		Exports             json.RawMessage
 	}
 	if json.Unmarshal([]byte(files[root+"/package.json"]), &pkg) != nil {
 		return "", false
+	}
+	if len(pkg.Exports) > 0 {
+		target, ok := exactPackageExport(pkg.Exports, key)
+		if !ok {
+			return "", false
+		}
+		return resolveSource(path.Join(root, target), files)
+	}
+	if key != "." {
+		return resolveSource(path.Join(root, key[2:]), files)
 	}
 	entry := pkg.Module
 	if entry == "" {
@@ -112,19 +114,10 @@ func packageEntry(root string, files map[string]string) (string, bool) {
 	if entry == "" {
 		entry = pkg.Types
 	}
-	if len(pkg.Exports) > 0 {
-		var exported string
-		if json.Unmarshal(pkg.Exports, &exported) == nil {
-			entry = exported
-		} else {
-			var mapping map[string]string
-			if json.Unmarshal(pkg.Exports, &mapping) != nil {
-				return "", false
-			}
-			entry = mapping["."]
-		}
-	}
 	if entry != "" {
+		if !safePackageEntry(strings.TrimPrefix(entry, "./")) {
+			return "", false
+		}
 		return resolveSource(path.Join(root, entry), files)
 	}
 	for _, candidate := range []string{root + "/src/index", root + "/index"} {
@@ -133,6 +126,51 @@ func packageEntry(root string, files map[string]string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func packageSubpath(specifier string) (string, bool) {
+	parts := strings.Split(specifier, "/")
+	count := 1
+	if strings.HasPrefix(specifier, "@") {
+		count = 2
+	}
+	if len(parts) < count || !safePackageEntry(specifier) {
+		return "", false
+	}
+	if len(parts) == count {
+		return ".", true
+	}
+	return "./" + strings.Join(parts[count:], "/"), true
+}
+
+func exactPackageExport(data json.RawMessage, key string) (string, bool) {
+	var target string
+	if json.Unmarshal(data, &target) == nil {
+		if key != "." {
+			return "", false
+		}
+	} else {
+		var exports map[string]json.RawMessage
+		if json.Unmarshal(data, &exports) != nil || json.Unmarshal(exports[key], &target) != nil {
+			return "", false
+		}
+	}
+	if !strings.HasPrefix(target, "./") || !safePackageEntry(target[2:]) {
+		return "", false
+	}
+	return target, true
+}
+
+func safePackageEntry(entry string) bool {
+	if strings.ContainsAny(entry, "\\:*?#\x00") {
+		return false
+	}
+	for _, part := range strings.Split(entry, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveSource(name string, files map[string]string) (string, bool) {

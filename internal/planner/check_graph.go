@@ -159,13 +159,11 @@ func dependencyChecks(p nxProjection, from catalog.Unit, target string) []string
 			checks = append(checks, name)
 		}
 	}
-	if len(checks) == 0 {
-		scoped, known := p.Scopes[from.ID+"\x00"+target]
-		checks = append(checks, scoped...)
-		if !known {
-			for name := range from.Checks {
-				checks = append(checks, name)
-			}
+	scoped, known := p.Scopes[from.ID+"\x00"+target]
+	checks = append(checks, scoped...)
+	if !known && len(checks) == 0 {
+		for name := range from.Checks {
+			checks = append(checks, name)
 		}
 	}
 	sort.Strings(checks)

@@ -82,3 +82,16 @@ func expectSelection(t *testing.T, result Result, err error, expected ...string)
 			ids(result), result.FullFallback, result.Reasons, err, expected)
 	}
 }
+
+func TestCheckDependenciesUnionDeclaredAndInferredScopes(t *testing.T) {
+	consumer := feature("plugin-consumer", "consumer")
+	c := consumer.Checks["unit"]
+	c.DependsOn = []string{"plugin-target"}
+	consumer.Checks["integration"] = c
+	p := nxProjection{Scopes: map[string][]string{
+		"plugin-consumer\x00plugin-target": {"unit", "unit"}}}
+	got := dependencyChecks(p, consumer, "plugin-target")
+	if !reflect.DeepEqual(got, []string{"integration", "unit"}) {
+		t.Fatalf("explicit/inferred union = %v", got)
+	}
+}

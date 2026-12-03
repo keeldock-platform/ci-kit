@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/keeldock-platform/ci-kit/internal/catalog"
@@ -46,5 +47,46 @@ func TestUnresolvedBarrelExportCannotProveNarrowGraph(t *testing.T) {
 		}}
 	if _, reason := packageTargets(request); reason == "" {
 		t.Fatal("unresolved barrel export became a complete dependency map")
+	}
+}
+
+func TestPackageExportEntriesAndOpaqueImports(t *testing.T) {
+	exports := `{"exports":{".":"./src/first.ts","./second":"./src/second.ts"}}`
+	for _, test := range []struct{ name, specifier, source, target string }{
+		{"root", "@sample/view", `import {Value} from '@sample/view';`, "view/src/first.ts"},
+		{"subpath", "@sample/view/second", `import {Value} from '@sample/view/second';`,
+			"view/src/second.ts"},
+		{"namespace", "@sample/view", `import * as View from '@sample/view';`, "view/src/first.ts"},
+		{"default", "@sample/view", `import View from '@sample/view';`, "view/src/first.ts"},
+		{"side-effect", "@sample/view", `import '@sample/view';`, "view/src/first.ts"},
+		{"subpath-namespace", "@sample/view/second", `import * as View from '@sample/view/second';`,
+			"view/src/second.ts"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := packageImport{Specifier: test.specifier, Source: test.source, Root: "view",
+				Files: map[string]string{"view/package.json": exports,
+					"view/src/first.ts":  "export const Value = 1;",
+					"view/src/second.ts": "export const Value = 2;"}}
+			got, reason := packageTargets(request)
+			if reason != "" || !reflect.DeepEqual(got, []string{test.target}) {
+				t.Fatalf("targets %v; reason %s; want %s", got, reason, test.target)
+			}
+		})
+	}
+}
+
+func TestUncertainPackageExportsCannotFallBackToRootEntry(t *testing.T) {
+	for _, exports := range []string{
+		`{".":"./src/index.ts"}`, `{"./*":"./src/*.ts"}`, `null`,
+		`{"./second":{"import":"./src/index.ts"}}`, `{"./second":"../outside.ts"}`,
+		`{"./second":"./src/../index.ts"}`, `"./src/index.ts"`,
+	} {
+		request := packageImport{Specifier: "@sample/view/second", Root: "view",
+			Source: `import {Value} from '@sample/view/second';`, Files: map[string]string{
+				"view/package.json": `{"exports":` + exports + `}`,
+				"view/src/index.ts": "export const Value = 1;"}}
+		if targets, reason := packageTargets(request); reason == "" {
+			t.Fatalf("uncertain export %s narrowed to %v", exports, targets)
+		}
 	}
 }
