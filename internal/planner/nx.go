@@ -374,15 +374,9 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		if d.Name() == "Cargo.toml" {
 			cargoManifests = append(cargoManifests, p)
 		}
-		if audit != nil && (d.Name() == "config" || d.Name() == "config.toml" ||
-			strings.HasPrefix(d.Name(), "rust-toolchain")) {
-			raw, err := readBounded(p, 1<<20)
-			if err != nil {
+		if audit != nil {
+			if err := audit.configuration(p, rel); err != nil {
 				return err
-			}
-			if strings.ContainsAny(string(raw), "\x00") ||
-				regexp.MustCompile(`(?i)rustc|rustdoc|wrapper|runner|credential|\[alias\]`).Match(raw) {
-				unclassifiedRust = "executable Cargo configuration is unclassified"
 			}
 		}
 		if audit == nil && strings.HasPrefix(d.Name(), "tsconfig") &&
@@ -428,13 +422,14 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 			}
 			sourceFiles[rel] = string(raw)
 		}
-		if audit != nil && (ext == ".rs" || strings.HasPrefix(d.Name(), "tsconfig")) {
+		if audit != nil && (ext == ".rs" || ext == ".py" || ext == ".sh" ||
+			strings.HasPrefix(d.Name(), "tsconfig")) {
 			raw, e := readBounded(p, 1<<20)
 			if e != nil {
 				return e
 			}
 			auditText(ctx, rel, raw, owner)
-			if ext != ".rs" {
+			if strings.HasPrefix(d.Name(), "tsconfig") {
 				sourceFiles[rel] = string(raw)
 			}
 		}
@@ -517,6 +512,10 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 	cargoRoots := map[string]bool{}
 	processed := map[string]bool{}
 	for _, manifest := range cargoManifests {
+		if audit != nil && audit.cargoBlocked {
+			audit.unresolved(manifest, "Cargo configuration blocks safe extraction")
+			continue
+		}
 		if processed[manifest] {
 			continue
 		}

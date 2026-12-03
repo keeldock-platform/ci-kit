@@ -16,13 +16,17 @@ var include = regexp.MustCompile(`\b(include_str|include_bytes|include)!\s*\(\s*
 var environment = regexp.MustCompile(`\b(?:option_env|env)!\s*\(\s*"([^"\n]+)"`)
 var rerun = regexp.MustCompile(`cargo(?::|::)rerun-if-changed=([^"\n{}]+)`)
 var dynamic = regexp.MustCompile(`\b(?:include_str|include_bytes|include)!\s*\(`)
-var fsRead = regexp.MustCompile(`\b(?:read_to_string|read|read_dir|open)\s*\(`)
-var literalRead = regexp.MustCompile(`\b(?:read_to_string|read|read_dir|open)\s*\(\s*"([^"\n]+)"`)
+var fsRead = regexp.MustCompile(`\b(?:fs::(?:read_to_string|read|read_dir)|File::open)\s*\(`)
+var literalRead = regexp.MustCompile(
+	`\b(?:fs::(?:read_to_string|read|read_dir)|File::open)\s*\(\s*"([^"\n]+)"`)
 var envRead = regexp.MustCompile(`(?:std::)?env::(?:var|var_os)\s*\(`)
 
 // Reads retains dynamic operations as unknowns; literal includes are relative to their source.
 func Reads(file, source string) []Read {
 	if !strings.HasSuffix(file, ".rs") {
+		if strings.HasSuffix(file, ".py") || strings.HasSuffix(file, ".sh") {
+			return []Read{{Unknown: "non-module executable input language requires classification"}}
+		}
 		return nil
 	}
 	result := []Read{}

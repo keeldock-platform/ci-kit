@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -44,11 +45,12 @@ type AuditReport struct {
 
 type auditKey struct{}
 type graphAudit struct {
-	planning bool
-	root     string
-	opts     AuditOptions
-	actual   []SourceEdge
-	unknown  []AuditFinding
+	cargoBlocked bool
+	planning     bool
+	root         string
+	opts         AuditOptions
+	actual       []SourceEdge
+	unknown      []AuditFinding
 }
 
 func (a *graphAudit) record(from, to, source, input, kind string) {
@@ -56,6 +58,7 @@ func (a *graphAudit) record(from, to, source, input, kind string) {
 }
 
 func (a *graphAudit) unresolved(source, reason string) {
+	source = strings.TrimPrefix(source, a.root+string(filepath.Separator))
 	a.unknown = append(a.unknown, AuditFinding{Kind: "unknown", Source: source, Reason: reason})
 }
 
@@ -199,4 +202,27 @@ func auditText(ctx context.Context, rel string, raw []byte, owner func(string) s
 			a.record(owner(rel), owner(fact.Path), rel, fact.Path, fact.Kind)
 		}
 	}
+}
+
+func (a *graphAudit) configuration(file, rel string) error {
+	name := filepath.Base(file)
+	cargo := filepath.Base(filepath.Dir(file)) == ".cargo" &&
+		(name == "config" || name == "config.toml")
+	toolchain := strings.HasPrefix(name, "rust-toolchain")
+	if !cargo && !toolchain {
+		return nil
+	}
+	raw, err := readBounded(file, 1<<20)
+	if err != nil {
+		return err
+	}
+	pattern := `(?mi)^\s*(?:rustc[\w-]*|rustdoc|runner|[\w-]*credential[\w-]*)\s*=` +
+		`|^\s*\[alias\]`
+	unsafe := regexp.MustCompile(pattern).Match(raw) || strings.ContainsAny(string(raw), "\x00")
+	unsafe = unsafe || toolchain && regexp.MustCompile(`(?m)^\s*path\s*=`).Match(raw)
+	if unsafe {
+		a.unresolved(rel, "executable Cargo configuration is unclassified")
+		a.cargoBlocked = true
+	}
+	return nil
 }
