@@ -300,7 +300,9 @@ func Select(root string, units []catalog.Unit, changed []string, opts Options) (
 func highRisk(p string) bool {
 	base := p[strings.LastIndex(p, "/")+1:]
 	switch base {
-	case "Cargo.lock", "Cargo.toml", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "go.sum", "go.mod", "rust-toolchain.toml", "rust-toolchain", "nx.json", "tsconfig.json", "composition.lock":
+	case "package.json", "Cargo.lock", "Cargo.toml", "package-lock.json", "pnpm-lock.yaml",
+		"yarn.lock", "npm-shrinkwrap.json", "go.sum", "go.mod", "rust-toolchain.toml",
+		"rust-toolchain", "nx.json", "tsconfig.json", "composition.lock":
 		return true
 	}
 	return strings.HasPrefix(p, ".github/") || strings.HasPrefix(p, "ci/")
