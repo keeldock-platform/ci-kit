@@ -20,7 +20,7 @@ import (
 func projectRevisions(ctx context.Context, root string, units []catalog.Unit,
 	opts Options) (nxProjection, string) {
 	if opts.Base == "" && opts.SHA == "" {
-		p, reason := projectMetadata(ctx, root, units)
+		p, reason := projectWithAudit(ctx, root, units, opts)
 		if reason == "" {
 			projectChecks(&p, units)
 		}
@@ -52,9 +52,23 @@ func projectRevision(ctx context.Context, root, revision string, current []catal
 		return nxProjection{}, "revision graph unavailable"
 	}
 	defer cleanup()
-	p, reason := projectMetadata(ctx, snapshot, units)
+	p, reason := projectWithAudit(ctx, snapshot, units, opts)
 	if reason == "" {
 		projectChecks(&p, units)
+	}
+	return p, reason
+}
+
+func projectWithAudit(ctx context.Context, root string, units []catalog.Unit,
+	opts Options) (nxProjection, string) {
+	if opts.Audit == nil {
+		return projectMetadata(ctx, root, units)
+	}
+	a := &graphAudit{root: root, opts: *opts.Audit, planning: true}
+	ctx = context.WithValue(ctx, auditKey{}, a)
+	p, reason := projectMetadata(ctx, root, units)
+	if reason == "" && len(a.unknown) > 0 {
+		reason = "unresolved source inputs"
 	}
 	return p, reason
 }
@@ -78,7 +92,7 @@ func mergeProjection(combined *nxProjection, p nxProjection, index int) {
 
 func graphContent(name string) bool {
 	switch filepath.Ext(name) {
-	case ".toml", ".json", ".lock", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+	case ".toml", ".json", ".lock", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs":
 		return true
 	}
 	return filepath.Base(name) == "config" || filepath.Base(name) == "rust-toolchain"

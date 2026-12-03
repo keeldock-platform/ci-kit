@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/keeldock-platform/ci-kit/internal/catalog"
+	"github.com/keeldock-platform/ci-kit/internal/config"
 )
 
 func relativeTargets(root, name, source, spec string, files map[string]string) ([]string, string) {
@@ -19,6 +22,79 @@ func relativeTargets(root, name, source, spec string, files map[string]string) (
 		return []string{name}, ""
 	}
 	return nil, "unresolved TypeScript input"
+}
+
+type importProjection struct {
+	root                   string
+	projection             *nxProjection
+	units                  map[string]catalog.Unit
+	edges, resolved        map[[2]string]bool
+	files, packages, roots map[string]string
+	dependencies           map[string][]string
+	owner                  func(string) string
+}
+
+func (p importProjection) collect() string {
+	pattern := regexp.MustCompile(`(?:from\s*|import\s*)['"]([^'"]+)['"]`)
+	for file, source := range p.files {
+		if path.Base(file) == "package.json" {
+			continue
+		}
+		for _, match := range pattern.FindAllStringSubmatch(source, -1) {
+			if reason := p.resolve(file, source, match[1]); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func (p importProjection) resolve(file, source, spec string) string {
+	if strings.HasPrefix(spec, "node:") {
+		return ""
+	}
+	from := p.owner(file)
+	var targets []string
+	var reason string
+	if strings.HasPrefix(spec, ".") {
+		name := path.Clean(path.Join(path.Dir(file), spec))
+		if _, err := config.SafePath(p.root, name); err != nil {
+			return "unresolved TypeScript input"
+		}
+		targets, reason = relativeTargets(p.root, name, source, spec, p.files)
+	} else {
+		pkg := strings.Split(spec, "/")[0]
+		if strings.HasPrefix(spec, "@") {
+			parts := strings.Split(spec, "/")
+			if len(parts) < 2 {
+				return "unresolved package import"
+			}
+			pkg = strings.Join(parts[:2], "/")
+		}
+		if !slices.Contains(p.dependencies[from], pkg) {
+			return "undeclared package import"
+		}
+		if target := p.packages[pkg]; target == "" || target == from {
+			return ""
+		}
+		targets, reason = packageTargets(packageImport{Specifier: spec, Source: source,
+			Root: p.roots[pkg], Files: p.files})
+		p.resolved[[2]string{from, pkg}] = reason == ""
+	}
+	if reason != "" {
+		return reason
+	}
+	for _, input := range targets {
+		target := p.owner(input)
+		if target == "" {
+			return "unowned TypeScript input"
+		}
+		if target != from {
+			p.edges[[2]string{from, target}] = true
+			scopedImport(p.projection, p.units[from], target, file, source)
+		}
+	}
+	return ""
 }
 
 type packageImport struct {

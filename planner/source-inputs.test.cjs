@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { extract } = require('./source-inputs.cjs');
+
+function request(files) {
+  const compiler = process.env.CI_TYPESCRIPT_COMPILER;
+  assert.ok(compiler, 'provision reviewed TypeScript compiler for source extraction tests');
+  const compilerHash = crypto.createHash('sha256').update(fs.readFileSync(compiler)).digest('hex');
+  return { root: '/synthetic', files, compiler, compilerHash };
+}
+
+test('named, namespace, barrel, subpath and commented imports retain real inputs', () => {
+  const result = extract(request({
+    'alpha/test.ts': '// an ordinary comment\nimport { value } from "../beta/index.js";\n'
+      + 'import * as space from "../beta/index.js"; import { value as v } from "pkg/sub";',
+    'beta/package.json': '{"name":"pkg","exports":{"./sub":"./value.ts"}}',
+    'beta/index.ts': 'export { value } from "./value.js";',
+    'beta/value.ts': 'export const value = 1;',
+  }));
+  assert.deepEqual(result.unknown, []);
+  assert.ok(result.facts.some(fact => fact.source === 'alpha/test.ts'
+    && fact.input === 'beta/value.ts' && fact.kind === 'module-export'));
+});
+
+test('literal file reads are inputs and dynamic/environment reads refuse completeness', () => {
+  const result = extract(request({
+    'alpha/test.ts': 'import fs from "node:fs"; const fixture = new URL("../data/a.json", '
+      + 'import.meta.url); fs.readFileSync(fixture); fs.readFileSync(process.env.INPUT); '
+      + 'import(variable);',
+    'data/a.json': '{}',
+  }));
+  assert.ok(result.facts.some(fact => fact.input === 'data/a.json' && fact.kind === 'path-read'));
+  assert.ok(result.unknown.some(item => item.reason === 'dynamic file input'));
+  assert.ok(result.unknown.some(item => item.reason === 'dynamic module input'));
+  assert.ok(result.unknown.some(item => item.reason === 'environment input: INPUT'));
+});
+
+test('compiler substitution and missing local modules are refused', () => {
+  const input = request({ 'alpha/test.ts': 'import "./missing.js";' });
+  assert.ok(extract(input).unknown.some(item => item.reason.includes('unresolved import')));
+  assert.throws(() => extract({ ...input, compilerHash: '0'.repeat(64) }), /identity mismatch/);
+});

@@ -72,3 +72,32 @@ func cargoEdges(data []byte, root string, owner func(string) string) ([][2]strin
 	}
 	return edges, metadata.WorkspaceRoot, ""
 }
+
+func (a *graphAudit) cargoFacts(data []byte, owner func(string) string) []string {
+	var metadata cargoMetadata
+	if json.Unmarshal(data, &metadata) != nil {
+		return nil
+	}
+	paths := map[string]string{}
+	manifests := []string{}
+	for _, pkg := range metadata.Packages {
+		rel, err := filepath.Rel(a.root, pkg.ManifestPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		paths[pkg.ID] = filepath.ToSlash(rel)
+		manifests = append(manifests, pkg.ManifestPath)
+	}
+	for _, node := range metadata.Resolve.Nodes {
+		from := paths[node.ID]
+		if from == "" {
+			continue
+		}
+		for _, id := range node.Dependencies {
+			if to := paths[id]; to != "" && owner(from) != owner(to) {
+				a.record(owner(from), owner(to), from, to, "cargo-resolve-all-features")
+			}
+		}
+	}
+	return manifests
+}

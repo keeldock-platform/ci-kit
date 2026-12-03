@@ -1,0 +1,184 @@
+'use strict';
+// Parse source as data with the provisioned compiler; never evaluate source modules or config.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+function extract(request) {
+  const bytes = fs.readFileSync(request.compiler);
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== request.compilerHash) {
+    throw new Error('source parser identity mismatch');
+  }
+  const ts = require(request.compiler);
+  const root = path.resolve(request.root);
+  const sources = new Map(Object.entries(request.files).map(([name, text]) =>
+    [path.join(root, name), text]));
+  const packages = new Map();
+  for (const [name, text] of sources) {
+    if (path.basename(name) !== 'package.json') continue;
+    const pkg = JSON.parse(text);
+    if (pkg.name) packages.set(pkg.name, path.dirname(name));
+  }
+  const virtual = name => {
+    const normalized = path.resolve(name);
+    const marker = `${path.sep}node_modules${path.sep}`;
+    const index = normalized.lastIndexOf(marker);
+    if (index < 0) return normalized;
+    const suffix = normalized.slice(index + marker.length).split(path.sep);
+    const count = suffix[0].startsWith('@') ? 2 : 1;
+    const home = packages.get(suffix.slice(0, count).join('/'));
+    return home ? path.join(home, ...suffix.slice(count)) : normalized;
+  };
+  const host = {
+    fileExists: name => sources.has(virtual(name)),
+    readFile: name => sources.get(virtual(name)),
+    directoryExists: name => path.basename(name) === 'node_modules'
+      || (path.basename(path.dirname(name)) === 'node_modules' && path.basename(name).startsWith('@'))
+      || [...sources.keys()].some(file => file.startsWith(virtual(name) + '/')),
+    getDirectories: () => [],
+    getCurrentDirectory: () => root,
+    realpath: virtual,
+    useCaseSensitiveFileNames: true,
+  };
+  const options = { allowJs: true, noLib: true, noEmit: true, resolveJsonModule: true,
+    module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext };
+  const configurations = new Map();
+  const optionsFor = file => {
+    let directory = path.dirname(file);
+    while (directory.startsWith(root)) {
+      const config = path.join(directory, 'tsconfig.json');
+      if (sources.has(config)) {
+        if (!configurations.has(config)) {
+          const parsed = ts.readConfigFile(config, host.readFile);
+          const result = ts.parseJsonConfigFileContent(parsed.config || {},
+            { ...host, readDirectory: () => [] }, directory);
+          configurations.set(config, { ...options, ...result.options, noEmit: true });
+        }
+        return configurations.get(config);
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    return options;
+  };
+  const files = [...sources.keys()].filter(name => /\.[cm]?[jt]sx?$/.test(name));
+  const compilerHost = { ...host, getDefaultLibFileName: () => '', writeFile: () => {},
+    useCaseSensitiveFileNames: () => true,
+    getCanonicalFileName: name => virtual(name), getNewLine: () => '\n',
+    getSourceFile: (name, version) => {
+      const text = host.readFile(name);
+      return text === undefined ? undefined : ts.createSourceFile(virtual(name), text, version, true);
+    }, resolveModuleNames: (names, containing) => names.map(spec =>
+      ts.resolveModuleName(spec, containing, optionsFor(containing), host).resolvedModule) };
+  const program = ts.createProgram(files, options, compilerHost);
+  const checker = program.getTypeChecker();
+  const facts = [];
+  const unknown = [];
+  const relative = name => path.relative(root, virtual(name)).split(path.sep).join('/');
+  const emit = (source, input, kind) => {
+    const name = relative(input);
+    if (name.startsWith('../') || path.isAbsolute(name)) {
+      unknown.push({ source, reason: 'external source input' });
+    } else facts.push({ source, input: name, kind });
+  };
+  const issue = (source, reason) => unknown.push({ source, reason });
+  for (const source of program.getSourceFiles()) {
+    const name = relative(source.fileName);
+    if (!sources.has(source.fileName)) continue;
+    if (source.parseDiagnostics.length) issue(name, 'source syntax not resolved');
+    visitFile({ ts, source, program, checker, options: optionsFor(source.fileName),
+      host, packages, emit, issue, name });
+  }
+  return { facts, unknown };
+}
+
+function visitFile(state) {
+  const { ts, source, program, checker, options, host, packages, emit, issue, name } = state;
+  const symbols = new Map();
+  const resolveImport = (node, spec) => {
+    const resolution = ts.resolveModuleName(spec, source.fileName, options, host).resolvedModule;
+    if (!resolution) {
+      const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+      if (spec.startsWith('.') || spec.startsWith('/') || packages.has(pkg)) {
+        issue(name, `unresolved import: ${spec}`);
+      }
+      return;
+    }
+    emit(name, resolution.resolvedFileName, 'module-entry');
+    const moduleSource = program.getSourceFile(host.realpath(resolution.resolvedFileName));
+    const symbol = checker.getSymbolAtLocation(node);
+    let entries = [];
+    if (symbol) entries = checker.getExportsOfModule(symbol);
+    if (moduleSource?.symbol) entries = checker.getExportsOfModule(moduleSource.symbol);
+    const parent = node.parent;
+    const bindings = parent.importClause?.namedBindings || parent.exportClause;
+    let names = bindings?.elements?.map(item => (item.propertyName || item.name).text);
+    if (parent.importClause?.name) names = [...(names || []), 'default'];
+    if (names?.length) entries = entries.filter(item => names.includes(item.name));
+    for (const item of entries) {
+      const target = item.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(item) : item;
+      for (const declaration of target.declarations || []) {
+        emit(name, declaration.getSourceFile().fileName, 'module-export');
+      }
+    }
+  };
+  const value = node => {
+    if (!node) return undefined;
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isIdentifier(node)) {
+      if (node.text === '__dirname') return path.dirname(source.fileName);
+      return symbols.get(node.text);
+    }
+    if (ts.isPropertyAccessExpression(node) && node.getText(source) === 'import.meta.dirname') {
+      return path.dirname(source.fileName);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = value(node.left), right = value(node.right);
+      return left === undefined || right === undefined ? undefined : left + right;
+    }
+    if (ts.isNewExpression(node) && node.expression.getText(source) === 'URL') {
+      const literal = value(node.arguments?.[0]);
+      return literal === undefined ? undefined : path.resolve(path.dirname(source.fileName), literal);
+    }
+    if (ts.isCallExpression(node) && /(?:^|\.)(?:join|resolve)$/.test(node.expression.getText(source))) {
+      const parts = node.arguments.map(value);
+      return parts.some(part => part === undefined) ? undefined : path.join(...parts);
+    }
+    return undefined;
+  };
+  const visit = node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const resolved = value(node.initializer);
+      if (resolved !== undefined) symbols.set(node.name.text, resolved);
+    }
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      resolveImport(node.moduleSpecifier, node.moduleSpecifier.text);
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression.getText(source);
+      if (callee === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const spec = value(node.arguments[0]);
+        if (spec === undefined) issue(name, 'dynamic module input');
+        else resolveImport(node.arguments[0], spec);
+      }
+      if (/(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/.test(callee)) {
+        const input = value(node.arguments[0]);
+        if (input === undefined || !path.isAbsolute(input)) issue(name, 'dynamic file input');
+        else emit(name, input, 'path-read');
+      }
+      if (callee === 'eval' || callee === 'createRequire') issue(name, 'dynamic source execution');
+    }
+    if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
+      issue(name, `environment input: ${node.name.text}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+if (require.main === module) {
+  const request = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+  process.stdout.write(JSON.stringify(extract(request)));
+}
+module.exports = { extract };

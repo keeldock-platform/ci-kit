@@ -25,6 +25,7 @@ type Options struct {
 	Context                            context.Context `json:"-"`
 	Base, SHA, Mode                    string
 	ToolDirectory                      string
+	Audit                              *AuditOptions `json:"-"`
 	Executables                        map[string]string
 	Units, Platforms, Checks, Variants []string
 	Shard                              string

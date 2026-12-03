@@ -99,6 +99,14 @@ func nestedExclusions(u catalog.Unit, units []catalog.Unit) []string {
 func metadataOwner(roots map[string]string, units []catalog.Unit) func(string) string {
 	return func(rel string) string {
 		best, found := "", ""
+		for _, unit := range units {
+			if ownsPath(unit, rel) && len(unit.Root) > len(best) {
+				best, found = unit.Root, unit.ID
+			}
+		}
+		if found != "" {
+			return found
+		}
 		for root, id := range roots {
 			if (rel == root || strings.HasPrefix(rel, root+"/")) && len(root) > len(best) {
 				best, found = root, id

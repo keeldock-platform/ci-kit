@@ -224,285 +224,6 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 }
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
-func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nxProjection, string) {
-	projection := nxProjection{Features: []nxFeature{}, Edges: [][2]string{},
-		Scopes: map[string][]string{}}
-	roots := map[string]string{}
-	byID := map[string]catalog.Unit{}
-	edges := map[[2]string]bool{}
-	for _, u := range units {
-		r := u.Root
-		if r == "" {
-			return projection, "missing feature root"
-		}
-		if _, e := config.SafePath(root, r); e != nil {
-			return projection, "invalid feature root"
-		}
-		if r != "." && roots[r] != "" {
-			return projection, "overlapping feature roots"
-		}
-		if r != "." {
-			roots[r] = u.ID
-		}
-		byID[u.ID] = u
-		inputs := append(append(append([]string{}, u.Paths...), u.TestPaths...), u.Inputs...)
-		checks := []string{}
-		for check, c := range u.Checks {
-			checks = append(checks, check)
-			inputs = append(inputs, c.Paths...)
-			inputs = append(inputs, c.TestPaths...)
-			inputs = append(inputs, c.Inputs...)
-			for _, d := range c.DependsOn {
-				edges[[2]string{u.ID, d}] = true
-			}
-		}
-		for _, d := range append(append([]string{}, u.DependsOn...), u.OptionalContracts...) {
-			edges[[2]string{u.ID, d}] = true
-		}
-		sort.Strings(inputs)
-		sort.Strings(checks)
-		projection.Features = append(projection.Features, nxFeature{Name: u.ID, Root: r, Inputs: slices.Compact(inputs), Checks: checks})
-	}
-	owner := metadataOwner(roots, units)
-	// Read actual package references under every owned feature; lock inputs remain
-	// descriptor policy and changing any lock selects full before this adapter.
-	packages := map[string]string{}
-	packageRoots := map[string]string{}
-	resolvedPackages := map[[2]string]bool{}
-	deps := map[string][]string{}
-	cargoManifests := []string{}
-	unclassifiedRust := ""
-	tsReferences := map[string][]string{}
-	sourceFiles := map[string]string{}
-	dynamicImport := regexp.MustCompile(`\b(import|require)\s*\(`)
-	uncertainJS := regexp.MustCompile(`\brequire\b|createRequire|\beval\b|\bFunction\b`)
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "target" || d.Name() == ".nx") {
-			return filepath.SkipDir
-		}
-		if strings.EqualFold(filepath.Base(filepath.Dir(p)), ".cargo") && (strings.EqualFold(d.Name(), "config") || strings.EqualFold(d.Name(), "config.toml")) {
-			unclassifiedRust = "source Cargo configuration is unclassified"
-			return filepath.SkipAll
-		}
-		if strings.EqualFold(d.Name(), "rust-toolchain") || strings.EqualFold(d.Name(), "rust-toolchain.toml") {
-			unclassifiedRust = "source Rust toolchain configuration is unclassified"
-			return filepath.SkipAll
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return ErrInvalid
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, p)
-		rel = filepath.ToSlash(rel)
-		if d.Name() == "Cargo.toml" {
-			cargoManifests = append(cargoManifests, p)
-		}
-		if strings.HasPrefix(d.Name(), "tsconfig") && strings.HasSuffix(d.Name(), ".json") {
-			raw, e := readBounded(p, 1<<20)
-			if e != nil {
-				return e
-			}
-			var ts struct {
-				References []struct {
-					Path string `json:"path"`
-				} `json:"references"`
-			}
-			if json.Unmarshal(raw, &ts) != nil {
-				return ErrInvalid
-			}
-			from := owner(rel)
-			for _, ref := range ts.References {
-				target := filepath.Clean(filepath.Join(filepath.Dir(rel), ref.Path))
-				if _, e := config.SafePath(root, filepath.ToSlash(target)); e != nil {
-					return ErrInvalid
-				}
-				if from == "" {
-					return ErrInvalid
-				}
-				tsReferences[from] = append(tsReferences[from], filepath.ToSlash(target))
-			}
-		}
-		ext := filepath.Ext(p)
-		if ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" {
-			raw, e := readBounded(p, 1<<20)
-			if e != nil {
-				return e
-			}
-			// Syntax outside the small declared static-import contract is uncertainty,
-			// never evidence that a dependency is absent.
-			obscured := (bytes.Contains(raw, []byte("import")) || bytes.Contains(raw, []byte("from"))) && (bytes.Contains(raw, []byte("/*")) || bytes.Contains(raw, []byte("//")))
-			if dynamicImport.Match(raw) || uncertainJS.Match(raw) || obscured {
-				return ErrInvalid
-			}
-			if owner(rel) == "" {
-				return ErrInvalid
-			}
-			sourceFiles[rel] = string(raw)
-		}
-		if d.Name() != "package.json" {
-			return nil
-		}
-		id := owner(rel)
-		if id == "" {
-			return nil
-		}
-		raw, e := readBounded(p, 1<<20)
-		if e != nil {
-			return e
-		}
-		var pkg struct {
-			Name                                                                  string `json:"name"`
-			Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]string
-		}
-		if json.Unmarshal(raw, &pkg) != nil {
-			return ErrInvalid
-		}
-		sourceFiles[rel] = string(raw)
-		if pkg.Name != "" {
-			if packages[pkg.Name] != "" && packages[pkg.Name] != id {
-				return ErrInvalid
-			}
-			packages[pkg.Name] = id
-			packageRoots[pkg.Name] = filepath.ToSlash(filepath.Dir(rel))
-		}
-		for _, m := range []map[string]string{pkg.Dependencies, pkg.DevDependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
-			for name := range m {
-				deps[id] = append(deps[id], name)
-			}
-		}
-		return nil
-	})
-	if unclassifiedRust != "" {
-		return projection, unclassifiedRust
-	}
-	if err != nil {
-		return projection, "package metadata unavailable"
-	}
-	for from, refs := range tsReferences {
-		for _, ref := range refs {
-			target := owner(ref)
-			if target == "" {
-				return projection, "unresolved TypeScript project reference"
-			}
-			if target != from {
-				edges[[2]string{from, target}] = true
-			}
-		}
-	}
-	importPattern := regexp.MustCompile(`(?:from\s*|import\s*)['"]([^'"]+)['"]`)
-	for rel, source := range sourceFiles {
-		if filepath.Base(rel) == "package.json" {
-			continue
-		}
-		from := owner(rel)
-		for _, match := range importPattern.FindAllStringSubmatch(source, -1) {
-			spec := match[1]
-			if strings.HasPrefix(spec, "node:") {
-				continue
-			}
-			if strings.HasPrefix(spec, ".") {
-				targetRel := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(rel), spec)))
-				if _, e := config.SafePath(root, targetRel); e != nil {
-					return projection, "unresolved TypeScript input"
-				}
-				targets, reason := relativeTargets(root, targetRel, source, spec, sourceFiles)
-				if reason != "" {
-					return projection, reason
-				}
-				for _, file := range targets {
-					target := owner(file)
-					if target == "" {
-						return projection, "unowned TypeScript input"
-					}
-					if target == from {
-						continue
-					}
-					edges[[2]string{from, target}] = true
-					scopedImport(&projection, byID[from], target, rel, source)
-				}
-			} else {
-				pkg := spec
-				if strings.HasPrefix(pkg, "@") {
-					parts := strings.Split(pkg, "/")
-					if len(parts) < 2 {
-						return projection, "unresolved package import"
-					}
-					pkg = strings.Join(parts[:2], "/")
-				} else {
-					pkg = strings.Split(pkg, "/")[0]
-				}
-				if !slices.Contains(deps[from], pkg) {
-					return projection, "undeclared package import"
-				}
-				if target := packages[pkg]; target != "" && target != from {
-					targets, reason := packageTargets(packageImport{Specifier: spec,
-						Source: source, Root: packageRoots[pkg], Files: sourceFiles})
-					if reason != "" {
-						return projection, reason
-					}
-					for _, file := range targets {
-						target = owner(file)
-						if target == "" {
-							return projection, "unowned package export"
-						}
-						if target == from {
-							continue
-						}
-						edges[[2]string{from, target}] = true
-						scopedImport(&projection, byID[from], target, rel, source)
-					}
-					resolvedPackages[[2]string{from, pkg}] = true
-				}
-			}
-		}
-	}
-	for id, names := range deps {
-		for _, name := range names {
-			if resolvedPackages[[2]string{id, name}] {
-				continue
-			}
-			if target := packages[name]; target != "" && target != id {
-				edges[[2]string{id, target}] = true
-			}
-		}
-	}
-	// cargo metadata never executes builds; all workspace and target kinds remain.
-	cargoRoots := map[string]bool{}
-	for _, manifest := range cargoManifests {
-		out, e := privateCommand(ctx, root, "cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--all-features", "--manifest-path", manifest)
-		if e != nil {
-			return projection, "locked cargo metadata unavailable"
-		}
-		resolved, workspace, reason := cargoEdges(out, root, owner)
-		if reason != "" {
-			return projection, reason
-		}
-		if cargoRoots[workspace] {
-			continue
-		}
-		cargoRoots[workspace] = true
-		for _, edge := range resolved {
-			edges[edge] = true
-		}
-	}
-	for edge := range edges {
-		if byID[edge[0]].ID == "" || byID[edge[1]].ID == "" {
-			return projection, "unrepresented metadata dependency"
-		}
-		projection.Edges = append(projection.Edges, edge)
-	}
-	sort.Slice(projection.Features, func(i, j int) bool { return projection.Features[i].Name < projection.Features[j].Name })
-	sort.Slice(projection.Edges, func(i, j int) bool {
-		a, b := projection.Edges[i], projection.Edges[j]
-		return a[0]+"\x00"+a[1] < b[0]+"\x00"+b[1]
-	})
-	return projection, ""
-}
 func readBounded(path string, max int) ([]byte, error) {
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() > int64(max) {
@@ -567,4 +288,284 @@ func newAnalysisWorkspace() (string, func(), error) {
 	}
 	cleanup := func() { _ = os.Remove(filepath.Join(workspace, "node_modules")); _ = os.RemoveAll(physical) }
 	return workspace, cleanup, nil
+}
+
+func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nxProjection, string) {
+	projection := nxProjection{Features: []nxFeature{}, Edges: [][2]string{},
+		Scopes: map[string][]string{}}
+	roots := map[string]string{}
+	byID := map[string]catalog.Unit{}
+	edges := map[[2]string]bool{}
+	audit, _ := ctx.Value(auditKey{}).(*graphAudit)
+	for _, u := range units {
+		r := u.Root
+		if r == "" {
+			return projection, "missing feature root"
+		}
+		if _, e := config.SafePath(root, r); e != nil {
+			return projection, "invalid feature root"
+		}
+		if r != "." && roots[r] != "" {
+			return projection, "overlapping feature roots"
+		}
+		if r != "." {
+			roots[r] = u.ID
+		}
+		byID[u.ID] = u
+		inputs := append(append(append([]string{}, u.Paths...), u.TestPaths...), u.Inputs...)
+		checks := []string{}
+		for check, c := range u.Checks {
+			checks = append(checks, check)
+			inputs = append(inputs, c.Paths...)
+			inputs = append(inputs, c.TestPaths...)
+			inputs = append(inputs, c.Inputs...)
+			for _, d := range c.DependsOn {
+				if audit == nil || audit.planning {
+					edges[[2]string{u.ID, d}] = true
+				}
+			}
+		}
+		for _, d := range append(append([]string{}, u.DependsOn...), u.OptionalContracts...) {
+			if audit == nil || audit.planning {
+				edges[[2]string{u.ID, d}] = true
+			}
+		}
+		sort.Strings(inputs)
+		sort.Strings(checks)
+		projection.Features = append(projection.Features, nxFeature{Name: u.ID, Root: r, Inputs: slices.Compact(inputs), Checks: checks})
+	}
+	owner := metadataOwner(roots, units)
+	// Read actual package references under every owned feature; lock inputs remain
+	// descriptor policy and changing any lock selects full before this adapter.
+	packages := map[string]string{}
+	packageRoots := map[string]string{}
+	packageSources := map[string]string{}
+	resolvedPackages := map[[2]string]bool{}
+	deps := map[string][]string{}
+	cargoManifests := []string{}
+	unclassifiedRust := ""
+	tsReferences := map[string][]string{}
+	sourceFiles := map[string]string{}
+	dynamicImport := regexp.MustCompile(`\b(import|require)\s*\(`)
+	uncertainJS := regexp.MustCompile(`\brequire\b|createRequire|\beval\b|\bFunction\b`)
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "target" || d.Name() == ".nx") {
+			return filepath.SkipDir
+		}
+		if audit == nil && strings.EqualFold(filepath.Base(filepath.Dir(p)), ".cargo") && (strings.EqualFold(d.Name(), "config") || strings.EqualFold(d.Name(), "config.toml")) {
+			unclassifiedRust = "source Cargo configuration is unclassified"
+			return filepath.SkipAll
+		}
+		if audit == nil && (strings.EqualFold(d.Name(), "rust-toolchain") || strings.EqualFold(d.Name(), "rust-toolchain.toml")) {
+			unclassifiedRust = "source Rust toolchain configuration is unclassified"
+			return filepath.SkipAll
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return ErrInvalid
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
+		if d.Name() == "Cargo.toml" {
+			cargoManifests = append(cargoManifests, p)
+		}
+		if audit != nil && (d.Name() == "config" || d.Name() == "config.toml" ||
+			strings.HasPrefix(d.Name(), "rust-toolchain")) {
+			raw, err := readBounded(p, 1<<20)
+			if err != nil {
+				return err
+			}
+			if strings.ContainsAny(string(raw), "\x00") ||
+				regexp.MustCompile(`(?i)rustc|rustdoc|wrapper|runner|credential|\[alias\]`).Match(raw) {
+				unclassifiedRust = "executable Cargo configuration is unclassified"
+			}
+		}
+		if audit == nil && strings.HasPrefix(d.Name(), "tsconfig") &&
+			strings.HasSuffix(d.Name(), ".json") {
+			raw, e := readBounded(p, 1<<20)
+			if e != nil {
+				return e
+			}
+			var ts struct {
+				References []struct {
+					Path string `json:"path"`
+				} `json:"references"`
+			}
+			if json.Unmarshal(raw, &ts) != nil {
+				return ErrInvalid
+			}
+			from := owner(rel)
+			for _, ref := range ts.References {
+				target := filepath.Clean(filepath.Join(filepath.Dir(rel), ref.Path))
+				if _, e := config.SafePath(root, filepath.ToSlash(target)); e != nil {
+					return ErrInvalid
+				}
+				if from == "" {
+					return ErrInvalid
+				}
+				tsReferences[from] = append(tsReferences[from], filepath.ToSlash(target))
+			}
+		}
+		ext := filepath.Ext(p)
+		if ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" {
+			raw, e := readBounded(p, 1<<20)
+			if e != nil {
+				return e
+			}
+			// Syntax outside the small declared static-import contract is uncertainty,
+			// never evidence that a dependency is absent.
+			obscured := (bytes.Contains(raw, []byte("import")) || bytes.Contains(raw, []byte("from"))) && (bytes.Contains(raw, []byte("/*")) || bytes.Contains(raw, []byte("//")))
+			if audit == nil && (dynamicImport.Match(raw) || uncertainJS.Match(raw) || obscured) {
+				return ErrInvalid
+			}
+			if owner(rel) == "" {
+				return ErrInvalid
+			}
+			sourceFiles[rel] = string(raw)
+		}
+		if audit != nil && (ext == ".rs" || strings.HasPrefix(d.Name(), "tsconfig")) {
+			raw, e := readBounded(p, 1<<20)
+			if e != nil {
+				return e
+			}
+			auditText(ctx, rel, raw, owner)
+			if ext != ".rs" {
+				sourceFiles[rel] = string(raw)
+			}
+		}
+		if d.Name() != "package.json" {
+			return nil
+		}
+		id := owner(rel)
+		if id == "" {
+			return nil
+		}
+		raw, e := readBounded(p, 1<<20)
+		if e != nil {
+			return e
+		}
+		var pkg struct {
+			Name                                                                  string `json:"name"`
+			Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]string
+		}
+		if json.Unmarshal(raw, &pkg) != nil {
+			return ErrInvalid
+		}
+		sourceFiles[rel] = string(raw)
+		packageSources[id] = rel
+		if pkg.Name != "" {
+			if packages[pkg.Name] != "" && packages[pkg.Name] != id {
+				return ErrInvalid
+			}
+			packages[pkg.Name] = id
+			packageRoots[pkg.Name] = filepath.ToSlash(filepath.Dir(rel))
+		}
+		for _, m := range []map[string]string{pkg.Dependencies, pkg.DevDependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
+			for name := range m {
+				deps[id] = append(deps[id], name)
+			}
+		}
+		return nil
+	})
+	if unclassifiedRust != "" {
+		return projection, unclassifiedRust
+	}
+	if err != nil {
+		return projection, "package metadata unavailable"
+	}
+	for from, refs := range tsReferences {
+		for _, ref := range refs {
+			target := owner(ref)
+			if target == "" {
+				return projection, "unresolved TypeScript project reference"
+			}
+			if target != from {
+				edges[[2]string{from, target}] = true
+			}
+		}
+	}
+	if audit != nil {
+		auditJavaScript(ctx, root, sourceFiles, owner)
+	} else {
+		imports := importProjection{root: root, projection: &projection, units: byID,
+			edges: edges, resolved: resolvedPackages, files: sourceFiles, packages: packages,
+			roots: packageRoots, dependencies: deps, owner: owner}
+		if reason := imports.collect(); reason != "" {
+			return projection, reason
+		}
+	}
+	for id, names := range deps {
+		for _, name := range names {
+			if resolvedPackages[[2]string{id, name}] {
+				continue
+			}
+			if target := packages[name]; target != "" && target != id {
+				edges[[2]string{id, target}] = true
+				if audit != nil {
+					audit.record(id, target, packageSources[id],
+						packageRoots[name]+"/package.json", "npm-dependency")
+				}
+			}
+		}
+	}
+	// cargo metadata never executes builds; all workspace and target kinds remain.
+	cargoRoots := map[string]bool{}
+	processed := map[string]bool{}
+	for _, manifest := range cargoManifests {
+		if processed[manifest] {
+			continue
+		}
+		out, e := privateCommand(ctx, root, "cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--all-features", "--manifest-path", manifest)
+		if e != nil {
+			if audit != nil {
+				audit.unresolved(manifest, "locked cargo metadata unavailable")
+				continue
+			}
+			return projection, "locked cargo metadata unavailable"
+		}
+		resolved, workspace, reason := cargoEdges(out, root, owner)
+		if reason != "" {
+			if audit != nil {
+				audit.unresolved(manifest, reason)
+				continue
+			}
+			return projection, reason
+		}
+		if cargoRoots[workspace] {
+			continue
+		}
+		cargoRoots[workspace] = true
+		if audit != nil {
+			for _, path := range audit.cargoFacts(out, owner) {
+				processed[path] = true
+			}
+		}
+		for _, edge := range resolved {
+			edges[edge] = true
+		}
+	}
+	if audit != nil {
+		for _, edge := range audit.actual {
+			if edge.From != edge.To && edge.From != "" && edge.To != "" {
+				edges[[2]string{edge.From, edge.To}] = true
+			}
+		}
+	}
+	for edge := range edges {
+		if byID[edge[0]].ID == "" || byID[edge[1]].ID == "" {
+			return projection, "unrepresented metadata dependency"
+		}
+		projection.Edges = append(projection.Edges, edge)
+	}
+	sort.Slice(projection.Features, func(i, j int) bool { return projection.Features[i].Name < projection.Features[j].Name })
+	sort.Slice(projection.Edges, func(i, j int) bool {
+		a, b := projection.Edges[i], projection.Edges[j]
+		return a[0]+"\x00"+a[1] < b[0]+"\x00"+b[1]
+	})
+	return projection, ""
 }
