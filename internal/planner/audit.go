@@ -57,6 +57,13 @@ type graphAudit struct {
 }
 
 func (a *graphAudit) record(from, to, source, input, kind string) {
+	if a.root != "" {
+		stat, err := os.Stat(filepath.Join(a.root, filepath.FromSlash(input)))
+		if err != nil || stat.IsDir() && kind != "directory-read" {
+			a.unresolved(source, "unresolved generated or missing input: "+input)
+			return
+		}
+	}
 	a.actual = append(a.actual, SourceEdge{from, to, source, input, kind})
 }
 
@@ -106,8 +113,8 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 				if !matchAny(edge.Source, append(slices.Clone(check.Paths), check.TestPaths...)) {
 					continue
 				}
-				input := matchAny(edge.Input, check.Inputs) || matchAny(edge.Input, check.Paths) ||
-					matchAny(edge.Input, check.TestPaths)
+				input := coversInput(edge, check.Inputs) || coversInput(edge, check.Paths) ||
+					coversInput(edge, check.TestPaths)
 				if covered || slices.Contains(check.DependsOn, edge.To) || input {
 					continue
 				}
@@ -135,7 +142,7 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 func (r *AuditReport) inputDeclarations(u catalog.Unit, check string, inputs []string) {
 	for _, pattern := range inputs {
 		observed := slices.ContainsFunc(r.Actual, func(edge SourceEdge) bool {
-			return edge.From == u.ID && matchAny(edge.Input, []string{pattern})
+			return edge.From == u.ID && coversInput(edge, []string{pattern})
 		})
 		if observed {
 			continue
@@ -147,6 +154,11 @@ func (r *AuditReport) inputDeclarations(u catalog.Unit, check string, inputs []s
 		r.Findings = append(r.Findings, AuditFinding{Kind: kind, Unit: u.ID,
 			Check: check, Input: pattern, Reason: "no independently observed input use"})
 	}
+}
+
+func coversInput(edge SourceEdge, patterns []string) bool {
+	return matchAny(edge.Input, patterns) ||
+		edge.Kind == "directory-read" && matchAny(edge.Input+"/", patterns)
 }
 
 func (r *AuditReport) declarations(u catalog.Unit, check string, declared []string,

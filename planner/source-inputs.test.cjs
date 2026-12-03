@@ -50,3 +50,17 @@ test('invalid configuration never becomes a complete graph', () => {
   assert.ok(result.unknown.some(item =>
     item.reason === 'TypeScript configuration is not resolved'));
 });
+
+test('reader aliases retain inputs and custom path operations remain unknown', () => {
+  const result = extract(request({
+    'alpha/test.ts': 'import { readFileSync as read } from "node:fs"; '
+      + 'import { resolve as locate } from "node:path"; '
+      + 'read(locate(__dirname, "../data/a.json")); '
+      + 'const path = { join() { return "/synthetic/other.json"; } }; '
+      + 'read(path.join(__dirname, "fake.json"));',
+    'data/a.json': '{}',
+  }));
+  assert.ok(result.facts.some(fact => fact.input === 'data/a.json' && fact.kind === 'path-read'));
+  assert.ok(result.unknown.some(item => item.reason === 'dynamic file input'));
+  assert.ok(!result.facts.some(fact => fact.input.endsWith('fake.json')));
+});

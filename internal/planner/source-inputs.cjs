@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { builtinModules } = require('node:module');
+const fileRead = /(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/;
 
 function extract(request) {
   const bytes = fs.readFileSync(request.compiler);
@@ -135,7 +136,61 @@ function visitFile(state) {
   const { ts, source, program, checker, options, host, packages, external,
     emit, issue, name } = state;
   const symbols = new Map();
-  const resolveImport = (node, spec) => {
+  const resolveImport = importResolver(state);
+  const value = literalValues(state, symbols);
+  const visit = node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const resolved = value(node.initializer);
+      if (resolved !== undefined) symbols.set(checker.getSymbolAtLocation(node.name), resolved);
+    }
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      resolveImport(node.moduleSpecifier, node.moduleSpecifier.text);
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression.getText(source);
+      const operation = nodeOperation(state, node.expression);
+      if (callee === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const spec = value(node.arguments[0]);
+        const shadowed = callee === 'require' && checker.getSymbolAtLocation(node.expression);
+        if (spec === undefined || shadowed) issue(name, 'dynamic module input');
+        else resolveImport(node.arguments[0], spec);
+      }
+      if (fileRead.test(operation?.member || callee)) {
+        const input = value(node.arguments[0]);
+        if (!['fs', 'fs/promises'].includes(operation?.module)
+          || input === undefined || !path.isAbsolute(input)) issue(name, 'dynamic file input');
+        else emit(name, input, operation.member.endsWith('readdirSync')
+          ? 'directory-read' : 'path-read');
+      }
+      if (callee === 'eval' || callee === 'createRequire') issue(name, 'dynamic source execution');
+    }
+    if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
+      issue(name, `environment input: ${node.name.text}`);
+    }
+    if (ts.isPropertyAccessExpression(node) && node.getText(source) === 'process.env') {
+      issue(name, 'environment object input');
+    }
+    if (ts.isElementAccessExpression(node) && node.expression.getText(source) === 'process'
+      && value(node.argumentExpression) === 'env') issue(name, 'environment object input');
+    if (ts.isNewExpression(node) && node.expression.getText(source) === 'Function') {
+      issue(name, 'dynamic source execution');
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      symbols.delete(checker.getSymbolAtLocation(node.left));
+      if (ts.isPropertyAccessExpression(node.left) && nodeOperation(state, node.left)) {
+        issue(name, 'mutable input API requires classification');
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
+function importResolver(state) {
+  const { ts, source, program, checker, options, host, packages, external,
+    emit, issue, name } = state;
+  return (node, spec) => {
     const resolution = ts.resolveModuleName(spec, source.fileName, options, host).resolvedModule;
     if (!resolution) {
       if (spec.startsWith('.')) {
@@ -169,44 +224,6 @@ function visitFile(state) {
       }
     }
   };
-  const value = literalValues(state, symbols);
-  const visit = node => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const resolved = value(node.initializer);
-      if (resolved !== undefined) symbols.set(node.name.text, resolved);
-    }
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-      resolveImport(node.moduleSpecifier, node.moduleSpecifier.text);
-    }
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression.getText(source);
-      if (callee === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const spec = value(node.arguments[0]);
-        if (spec === undefined) issue(name, 'dynamic module input');
-        else resolveImport(node.arguments[0], spec);
-      }
-      const fileRead = /(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/;
-      if (fileRead.test(callee)) {
-        const input = value(node.arguments[0]);
-        if (input === undefined || !path.isAbsolute(input)) issue(name, 'dynamic file input');
-        else emit(name, input, 'path-read');
-      }
-      if (callee === 'eval' || callee === 'createRequire') issue(name, 'dynamic source execution');
-    }
-    if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
-      issue(name, `environment input: ${node.name.text}`);
-    }
-    if (ts.isPropertyAccessExpression(node) && node.getText(source) === 'process.env') {
-      issue(name, 'environment object input');
-    }
-    if (ts.isElementAccessExpression(node) && node.expression.getText(source) === 'process'
-      && value(node.argumentExpression) === 'env') issue(name, 'environment object input');
-    if (ts.isNewExpression(node) && node.expression.getText(source) === 'Function') {
-      issue(name, 'dynamic source execution');
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
 }
 
 function literalValues(state, symbols) {
@@ -215,8 +232,9 @@ function literalValues(state, symbols) {
     if (!node) return undefined;
     if (ts.isStringLiteralLike(node)) return node.text;
     if (ts.isIdentifier(node)) {
-      if (node.text === '__dirname') return path.dirname(source.fileName);
-      return symbols.get(node.text);
+      const symbol = state.checker.getSymbolAtLocation(node);
+      if (node.text === '__dirname' && !symbol) return path.dirname(source.fileName);
+      return symbols.get(symbol);
     }
     if (ts.isPropertyAccessExpression(node) && node.getText(source) === 'import.meta.dirname') {
       return path.dirname(source.fileName);
@@ -225,19 +243,66 @@ function literalValues(state, symbols) {
       const left = value(node.left), right = value(node.right);
       return left === undefined || right === undefined ? undefined : left + right;
     }
-    if (ts.isNewExpression(node) && node.expression.getText(source) === 'URL') {
+    const operation = node.expression && nodeOperation(state, node.expression);
+    const globalURL = ts.isNewExpression(node) && node.expression.getText(source) === 'URL'
+      && !state.checker.getSymbolAtLocation(node.expression);
+    if (ts.isNewExpression(node) && (globalURL
+      || (operation?.module === 'url' && operation.member === 'URL'))) {
       const literal = value(node.arguments?.[0]);
-      return literal === undefined ? undefined
-        : path.resolve(path.dirname(source.fileName), literal);
+      const base = node.arguments?.[1]?.getText(source);
+      return literal === undefined || base !== 'import.meta.url' || literal.includes('://')
+        ? undefined : path.resolve(path.dirname(source.fileName), literal);
     }
     if (ts.isCallExpression(node)
-      && /(?:^|\.)(?:join|resolve)$/.test(node.expression.getText(source))) {
+      && operation?.module === 'path' && /(?:^|\.)(?:join|resolve)$/.test(operation.member)) {
       const parts = node.arguments.map(value);
-      return parts.some(part => part === undefined) ? undefined : path.join(...parts);
+      if (!parts.length || parts.some(part => part === undefined)
+        || operation.member.includes('win32')) return undefined;
+      if (operation.member.endsWith('resolve')) {
+        return parts.some(part => path.isAbsolute(part)) ? path.resolve(...parts) : undefined;
+      }
+      return path.join(...parts);
     }
     return undefined;
   };
   return value;
+}
+
+function nodeOperation(state, expression) {
+  const { ts, checker } = state;
+  const members = [];
+  while (ts.isPropertyAccessExpression(expression)) {
+    members.unshift(expression.name.text);
+    expression = expression.expression;
+  }
+  const symbol = checker.getSymbolAtLocation(expression);
+  const declaration = symbol?.declarations?.[0];
+  if (!declaration) return undefined;
+  let specifier, member;
+  if (ts.isImportSpecifier(declaration)) {
+    specifier = declaration.parent.parent.parent.moduleSpecifier;
+    member = (declaration.propertyName || declaration.name).text;
+  } else if (ts.isNamespaceImport(declaration)) {
+    specifier = declaration.parent.parent.moduleSpecifier;
+  } else if (ts.isImportClause(declaration)) {
+    specifier = declaration.parent.moduleSpecifier;
+  } else if (ts.isImportEqualsDeclaration(declaration)) {
+    specifier = declaration.moduleReference.expression;
+  } else {
+    const variable = ts.isBindingElement(declaration) ? declaration.parent.parent : declaration;
+    const initial = variable.initializer;
+    if (!initial || !ts.isCallExpression(initial) || initial.expression.getText() !== 'require') {
+      return undefined;
+    }
+    if (checker.getSymbolAtLocation(initial.expression)) return undefined;
+    specifier = initial.arguments[0];
+    if (ts.isBindingElement(declaration)) {
+      member = (declaration.propertyName || declaration.name).text;
+    }
+  }
+  if (!specifier || !ts.isStringLiteralLike(specifier)) return undefined;
+  if (member) members.unshift(member);
+  return { module: specifier.text.replace(/^node:/, ''), member: members.join('.') };
 }
 
 if (require.main === module) {

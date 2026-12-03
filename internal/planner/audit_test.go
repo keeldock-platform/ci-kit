@@ -93,6 +93,7 @@ func TestRustSyntaxDistinguishesInputsFromCommentsAndStrings(t *testing.T) {
 		"const REAL: &str = include_str!(\"../fixture.json\");\n" +
 		"fn f() { std::env::var(\"INPUT\"); }\n"
 	writeFixture(t, root, "alpha/src/lib.rs", []byte(source))
+	writeFixture(t, root, "alpha/fixture.json", []byte("{}"))
 	a := &graphAudit{root: root, opts: AuditOptions{
 		Executables:      map[string]string{"ast-grep": tool},
 		RustParserSHA256: fmt.Sprintf("%x", sha256.Sum256(bytes)),
