@@ -43,3 +43,10 @@ test('compiler substitution and missing local modules are refused', () => {
   assert.ok(extract(input).unknown.some(item => item.reason.includes('unresolved import')));
   assert.throws(() => extract({ ...input, compilerHash: '0'.repeat(64) }), /identity mismatch/);
 });
+
+test('invalid configuration never becomes a complete graph', () => {
+  const result = extract(request({ 'alpha/test.ts': 'export const value = 1;',
+    'alpha/tsconfig.json': '{"compilerOptions":' }));
+  assert.ok(result.unknown.some(item =>
+    item.reason === 'TypeScript configuration is not resolved'));
+});

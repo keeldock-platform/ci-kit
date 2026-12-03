@@ -40,7 +40,8 @@ function extract(request) {
     fileExists: name => sources.has(virtual(name)),
     readFile: name => sources.get(virtual(name)),
     directoryExists: name => path.basename(name) === 'node_modules'
-      || (path.basename(path.dirname(name)) === 'node_modules' && path.basename(name).startsWith('@'))
+      || (path.basename(path.dirname(name)) === 'node_modules'
+        && path.basename(name).startsWith('@'))
       || directories.has(virtual(name)),
     getDirectories: () => [],
     getCurrentDirectory: () => root,
@@ -49,14 +50,17 @@ function extract(request) {
   };
   const options = { allowJs: true, noLib: true, noEmit: true, resolveJsonModule: true,
     module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext };
-  const optionsFor = configurationOptions(ts, sources, root, host, options);
+  const configurationIssues = [];
+  const optionsFor = configurationOptions(ts, sources, root, host,
+    { base: options, issues: configurationIssues });
   const files = [...sources.keys()].filter(name => /\.[cm]?[jt]sx?$/.test(name));
   const compilerHost = { ...host, getDefaultLibFileName: () => '', writeFile: () => {},
     useCaseSensitiveFileNames: () => true,
     getCanonicalFileName: name => virtual(name), getNewLine: () => '\n',
     getSourceFile: (name, version) => {
       const text = host.readFile(name);
-      return text === undefined ? undefined : ts.createSourceFile(virtual(name), text, version, true);
+      return text === undefined ? undefined
+        : ts.createSourceFile(virtual(name), text, version, true);
     }, resolveModuleNames: (names, containing) => names.map(spec =>
       ts.resolveModuleName(spec, containing, optionsFor(containing), host).resolvedModule) };
   const program = ts.createProgram(files, options, compilerHost);
@@ -78,7 +82,11 @@ function extract(request) {
     visitFile({ ts, source, program, checker, options: optionsFor(source.fileName),
       host, packages, external, emit, issue, name });
   }
-  return { facts, unknown };
+  return { facts: unique(facts), unknown: unique([...unknown, ...configurationIssues]) };
+}
+
+function unique(items) {
+  return [...new Map(items.map(item => [JSON.stringify(item), item])).values()];
 }
 
 function sourceDirectories(sources, root) {
@@ -95,7 +103,8 @@ function sourceDirectories(sources, root) {
   return directories;
 }
 
-function configurationOptions(ts, sources, root, host, options) {
+function configurationOptions(ts, sources, root, host, settings) {
+  const { base, issues } = settings;
   const configurations = new Map();
   return file => {
     let directory = path.dirname(file);
@@ -106,7 +115,11 @@ function configurationOptions(ts, sources, root, host, options) {
           const parsed = ts.readConfigFile(config, host.readFile);
           const result = ts.parseJsonConfigFileContent(parsed.config || {},
             { ...host, readDirectory: () => [] }, directory);
-          configurations.set(config, { ...options, ...result.options, noEmit: true });
+          if (parsed.error || result.errors.some(error => ![18002, 18003].includes(error.code))) {
+            issues.push({ source: path.relative(root, config),
+              reason: 'TypeScript configuration is not resolved' });
+          }
+          configurations.set(config, { ...base, ...result.options, noEmit: true });
         }
         return configurations.get(config);
       }
@@ -114,7 +127,7 @@ function configurationOptions(ts, sources, root, host, options) {
       if (parent === directory) break;
       directory = parent;
     }
-    return options;
+    return base;
   };
 }
 
@@ -172,7 +185,8 @@ function visitFile(state) {
         if (spec === undefined) issue(name, 'dynamic module input');
         else resolveImport(node.arguments[0], spec);
       }
-      if (/(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/.test(callee)) {
+      const fileRead = /(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/;
+      if (fileRead.test(callee)) {
         const input = value(node.arguments[0]);
         if (input === undefined || !path.isAbsolute(input)) issue(name, 'dynamic file input');
         else emit(name, input, 'path-read');

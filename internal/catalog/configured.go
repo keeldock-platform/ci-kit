@@ -43,6 +43,12 @@ func LoadWithConfig(root string, unitRoots []string, sharedPath string) ([]Unit,
 	return loadConfigured(root, unitRoots, sharedPath, true, false)
 }
 
+// LoadForAudit performs canonical discovery and schema decoding for private diagnostics only.
+// Cross-unit references may be invalid. Execution still requires Validate and Entries.
+func LoadForAudit(root string) ([]Unit, error) {
+	return loadConfigured(root, []string{"."}, "ci/units.json", false, true)
+}
+
 // LoadAtWithConfig applies the same discovery contract to immutable Git objects.
 func LoadAtWithConfig(root, sha string, unitRoots []string, sharedPath string, gitPath ...string) ([]Unit, error) {
 	return loadAtConfigured(context.Background(), root, sha, unitRoots, sharedPath, false, true, gitPath...)

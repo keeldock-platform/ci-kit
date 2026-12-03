@@ -3,9 +3,11 @@ package planner
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/keeldock-platform/ci-kit/internal/catalog"
@@ -105,5 +107,38 @@ func TestRustSyntaxDistinguishesInputsFromCommentsAndStrings(t *testing.T) {
 	}
 	if len(a.unknown) != 1 || a.unknown[0].Reason != "runtime environment input" {
 		t.Fatalf("environment input lost: %+v", a.unknown)
+	}
+}
+
+func TestAuditDiagnosticLoadReportsIDsButCannotExecuteInvalidCatalogue(t *testing.T) {
+	root := t.TempDir()
+	u := unitOnly("plugin-alpha", "alpha", "linux-debian")
+	u.DependsOn = []string{"missing"}
+	raw, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, root, "alpha/ci-unit.json", raw)
+	units, err := catalog.LoadForAudit(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.Entries(units); err == nil {
+		t.Fatal("invalid catalogue became executable")
+	}
+	report := Audit(context.Background(), root, units, AuditOptions{})
+	if !slices.ContainsFunc(report.Findings, func(f AuditFinding) bool {
+		return f.Kind == "unresolved-id" && f.Target == "missing"
+	}) {
+		t.Fatalf("missing ID concealed: %+v", report)
+	}
+}
+
+func TestAuditRefusesAnInputWithNoRealBasis(t *testing.T) {
+	u := unitOnly("plugin-alpha", "alpha", "linux-debian")
+	u.Inputs = []string{"fixtures/not-used.json"}
+	report := compareAudit([]catalog.Unit{u}, &graphAudit{})
+	if len(report.Findings) != 1 || report.Findings[0].Kind != "no-real-input-basis" {
+		t.Fatalf("unobserved declared input accepted: %+v", report)
 	}
 }

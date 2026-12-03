@@ -3,12 +3,14 @@ package planner
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 type cargoMetadata struct {
-	WorkspaceRoot string `json:"workspace_root"`
-	Packages      []struct {
+	WorkspaceRoot    string   `json:"workspace_root"`
+	WorkspaceMembers []string `json:"workspace_members"`
+	Packages         []struct {
 		ID           string  `json:"id"`
 		ManifestPath string  `json:"manifest_path"`
 		Source       *string `json:"source"`
@@ -87,8 +89,10 @@ func (a *graphAudit) cargoFacts(data []byte, owner func(string) string) []string
 		}
 		paths[pkg.ID] = filepath.ToSlash(rel)
 		manifests = append(manifests, pkg.ManifestPath)
-		for _, config := range a.configs {
-			a.record(owner(paths[pkg.ID]), owner(config), paths[pkg.ID], config, "cargo-config")
+		if slices.Contains(metadata.WorkspaceMembers, pkg.ID) {
+			for _, config := range a.workspaceInputs(metadata.WorkspaceRoot) {
+				a.record(owner(paths[pkg.ID]), owner(config), paths[pkg.ID], config, "cargo-config")
+			}
 		}
 	}
 	for _, node := range metadata.Resolve.Nodes {

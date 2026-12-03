@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -79,7 +80,8 @@ func Audit(ctx context.Context, root string, units []catalog.Unit, opts AuditOpt
 }
 
 func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
-	r := AuditReport{Complete: len(a.unknown) == 0, Actual: a.actual, Findings: slices.Clone(a.unknown)}
+	r := AuditReport{Complete: len(a.unknown) == 0, Actual: a.actual,
+		Findings: slices.Clone(a.unknown)}
 	ids, actual := map[string]bool{}, map[[2]string]bool{}
 	for _, u := range units {
 		ids[u.ID] = true
@@ -92,7 +94,9 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 		r.declarations(u, "", declared, ids, actual)
 		for name, check := range u.Checks {
 			r.declarations(u, name, check.DependsOn, ids, actual)
+			r.inputDeclarations(u, name, check.Inputs)
 		}
+		r.inputDeclarations(u, "", u.Inputs)
 		for _, edge := range a.actual {
 			if edge.From != u.ID {
 				continue
@@ -126,6 +130,23 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 	})
 	r.Findings = slices.Compact(r.Findings)
 	return r
+}
+
+func (r *AuditReport) inputDeclarations(u catalog.Unit, check string, inputs []string) {
+	for _, pattern := range inputs {
+		observed := slices.ContainsFunc(r.Actual, func(edge SourceEdge) bool {
+			return edge.From == u.ID && matchAny(edge.Input, []string{pattern})
+		})
+		if observed {
+			continue
+		}
+		kind := "unproven-input-basis"
+		if r.Complete {
+			kind = "no-real-input-basis"
+		}
+		r.Findings = append(r.Findings, AuditFinding{Kind: kind, Unit: u.ID,
+			Check: check, Input: pattern, Reason: "no independently observed input use"})
+	}
 }
 
 func (r *AuditReport) declarations(u catalog.Unit, check string, declared []string,
@@ -227,6 +248,36 @@ func (a *graphAudit) configuration(file, rel string) error {
 		a.cargoBlocked = true
 	}
 	return nil
+}
+
+func (a *graphAudit) workspaceInputs(workspace string) []string {
+	rel, err := filepath.Rel(a.root, workspace)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	rel = filepath.ToSlash(rel)
+	inputs := []string{path.Join(rel, "Cargo.toml"), path.Join(rel, "Cargo.lock")}
+	toolchain := ""
+	for _, config := range a.configs {
+		base := path.Dir(config)
+		if path.Base(base) == ".cargo" {
+			base = path.Dir(base)
+		}
+		if base != "." && rel != base && !strings.HasPrefix(rel, base+"/") {
+			continue
+		}
+		if strings.HasPrefix(path.Base(config), "rust-toolchain") {
+			if len(config) > len(toolchain) {
+				toolchain = config
+			}
+		} else {
+			inputs = append(inputs, config)
+		}
+	}
+	if toolchain != "" {
+		inputs = append(inputs, toolchain)
+	}
+	return inputs
 }
 
 func (a *graphAudit) source(file, rel string, files map[string]string,

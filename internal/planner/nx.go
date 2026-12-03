@@ -286,7 +286,10 @@ func newAnalysisWorkspace() (string, func(), error) {
 		os.RemoveAll(physical)
 		return "", nil, ErrInvalid
 	}
-	cleanup := func() { _ = os.Remove(filepath.Join(workspace, "node_modules")); _ = os.RemoveAll(physical) }
+	cleanup := func() {
+		_ = os.Remove(filepath.Join(workspace, "node_modules"))
+		_ = os.RemoveAll(physical)
+	}
 	return workspace, cleanup, nil
 }
 
@@ -355,11 +358,13 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "target" || d.Name() == ".nx") {
 			return filepath.SkipDir
 		}
-		if audit == nil && strings.EqualFold(filepath.Base(filepath.Dir(p)), ".cargo") && (strings.EqualFold(d.Name(), "config") || strings.EqualFold(d.Name(), "config.toml")) {
+		if audit == nil && strings.EqualFold(filepath.Base(filepath.Dir(p)), ".cargo") &&
+			(strings.EqualFold(d.Name(), "config") || strings.EqualFold(d.Name(), "config.toml")) {
 			unclassifiedRust = "source Cargo configuration is unclassified"
 			return filepath.SkipAll
 		}
-		if audit == nil && (strings.EqualFold(d.Name(), "rust-toolchain") || strings.EqualFold(d.Name(), "rust-toolchain.toml")) {
+		if audit == nil && (strings.EqualFold(d.Name(), "rust-toolchain") ||
+			strings.EqualFold(d.Name(), "rust-toolchain.toml")) {
 			unclassifiedRust = "source Rust toolchain configuration is unclassified"
 			return filepath.SkipAll
 		}

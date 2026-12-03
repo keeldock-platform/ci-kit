@@ -47,6 +47,7 @@ func auditRust(ctx context.Context, root string, files map[string]string,
 	out, err := privateCommand(ctx, dir, "ast-grep", "scan", "--inline-rules", rules,
 		"--config", config, "--custom-languages", "ignore", "--threads", "2",
 		"--no-ignore", "hidden", "--no-ignore", "dot", "--no-ignore", "vcs",
+		"--no-ignore", "global", "--no-ignore", "parent", "--no-ignore", "exclude",
 		"--json=compact", root)
 	var matches []struct{ File, Text, RuleID string }
 	if err != nil || json.Unmarshal(out, &matches) != nil {
@@ -78,7 +79,8 @@ func rustInputRules() string {
 	macro := map[string]any{"all": []any{
 		map[string]any{"kind": "macro_invocation"},
 		map[string]any{"has": map[string]any{"field": "macro",
-			"regex": `^(?:std::)?(?:include_str|include_bytes|include|env|option_env|println|print|writeln)$`}},
+			"regex": `^(?:std::)?(?:include_str|include_bytes|include|env|option_env|` +
+				`println|print|writeln)$`}},
 	}}
 	call := map[string]any{"all": []any{
 		map[string]any{"kind": "call_expression"},
