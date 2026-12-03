@@ -11,8 +11,10 @@ import (
 )
 
 type nxCheck struct {
-	Name, Unit, Check string
-	Groups            map[string][]string `json:"groups"`
+	Name   string              `json:"name"`
+	Unit   string              `json:"unit"`
+	Check  string              `json:"check"`
+	Groups map[string][]string `json:"groups"`
 }
 
 func checkName(unit, check string) string { return unit + "#" + check }
@@ -34,9 +36,15 @@ func ownedChecks(u catalog.Unit, path string) []string {
 	return checks
 }
 
-func scopedImport(p *nxProjection, from catalog.Unit, target, path string) {
+func scopedImport(p *nxProjection, from catalog.Unit, target, path, source string) {
 	key := from.ID + "\x00" + target
-	p.Scopes[key] = append(p.Scopes[key], ownedChecks(from, path)...)
+	checks := ownedChecks(from, path)
+	if exportOnly(source) {
+		checks = slices.DeleteFunc(checks, func(check string) bool {
+			return check != "types" && check != "format" && check != "lint"
+		})
+	}
+	p.Scopes[key] = append(p.Scopes[key], checks...)
 }
 
 func projectChecks(p *nxProjection, units []catalog.Unit) {
@@ -57,7 +65,9 @@ func projectChecks(p *nxProjection, units []catalog.Unit) {
 		}
 		for check, c := range u.Checks {
 			inputs := append(slices.Clone(c.Paths), c.TestPaths...)
-			inputs = append(inputs, nestedExclusions(u, units)...)
+			if check != "types" {
+				inputs = append(inputs, nestedExclusions(u, units)...)
+			}
 			shared := append(slices.Clone(u.Inputs), c.Inputs...)
 			p.Checks = append(p.Checks, nxCheck{Name: checkName(u.ID, check), Unit: u.ID,
 				Check: check, Groups: map[string][]string{
@@ -142,15 +152,17 @@ func dependencyExpansion(affected []string, deps map[string][]string) map[string
 
 func dependencyChecks(p nxProjection, from catalog.Unit, target string) []string {
 	checks := []string{}
-	global := slices.Contains(from.DependsOn, target) || slices.Contains(from.OptionalContracts, target)
+	global := slices.Contains(from.DependsOn, target) ||
+		slices.Contains(from.OptionalContracts, target)
 	for name, c := range from.Checks {
 		if global || slices.Contains(c.DependsOn, target) {
 			checks = append(checks, name)
 		}
 	}
 	if len(checks) == 0 {
-		checks = append(checks, p.Scopes[from.ID+"\x00"+target]...)
-		if len(checks) == 0 {
+		scoped, known := p.Scopes[from.ID+"\x00"+target]
+		checks = append(checks, scoped...)
+		if !known {
 			for name := range from.Checks {
 				checks = append(checks, name)
 			}
@@ -179,7 +191,9 @@ func selectedChecks(affected []string, units []catalog.Unit) map[string]map[stri
 func selectionReasons(paths, affected []string, dependencies map[string][]string) []string {
 	reasons := []string{}
 	for _, path := range paths {
-		reasons = append(reasons, "changed input: "+path)
+		for _, name := range dependencies["input:"+path] {
+			reasons = append(reasons, "input: "+path+" -> "+name)
+		}
 	}
 	for _, name := range affected {
 		reasons = append(reasons, "affected check: "+name)
@@ -191,6 +205,16 @@ func selectionReasons(paths, affected []string, dependencies map[string][]string
 	}
 	sort.Strings(reasons)
 	return slices.Compact(reasons)
+}
+
+func recordInputReasons(p nxProjection, paths []string, dependencies map[string][]string) {
+	for _, path := range paths {
+		for _, c := range p.Checks {
+			if checkTouched(c, []string{path}) {
+				dependencies["input:"+path] = append(dependencies["input:"+path], c.Name)
+			}
+		}
+	}
 }
 
 func projectedChanges(root string, p nxProjection, paths []string) ([]string, error) {

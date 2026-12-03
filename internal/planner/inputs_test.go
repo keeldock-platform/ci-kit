@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -22,6 +23,17 @@ func TestNulDiffEndpointsAndMalformedRecords(t *testing.T) {
 		if _, err := DiffPaths([]byte(raw)); err == nil {
 			t.Fatalf("accepted malformed diff %q", raw)
 		}
+	}
+}
+
+func TestFullFallbackNeverTruncatesLargeExecutionSet(t *testing.T) {
+	units := []catalog.Unit{}
+	for index := 0; index < 70; index++ {
+		units = append(units, feature(fmt.Sprintf("plugin-%d", index), fmt.Sprintf("unit-%d", index)))
+	}
+	result, err := Select("", units, []string{"Cargo.lock"}, Options{})
+	if err != nil || !result.FullFallback || len(result.Selected) != 280 {
+		t.Fatalf("full fallback lost work: %d entries; error %v", len(result.Selected), err)
 	}
 }
 
@@ -48,7 +60,8 @@ func TestDeclaredGeneratedEnvironmentAndSharedInputs(t *testing.T) {
 	a := unitOnly("plugin-alpha", "alpha", "linux-debian")
 	b := unitOnly("plugin-beta", "beta", "web-linux")
 	c := a.Checks["unit"]
-	c.Inputs = []string{"alpha/build.rs", "config/build.env", "generated/api.json", "fixtures/shared/**"}
+	c.Inputs = []string{"alpha/build.rs", "config/build.env",
+		"generated/api.json", "fixtures/shared/**"}
 	a.Checks["unit"] = c
 	c = b.Checks["unit"]
 	c.Inputs = []string{"fixtures/shared/**"}

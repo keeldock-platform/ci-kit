@@ -9,14 +9,14 @@ const createFeatureNodes = (file, options, context) => {
   const projects = {};
   if (projection.checks) {
     for (const check of projection.checks) {
-      const root = `.ci-checks/${check.Name}`;
+      const root = `.ci-checks/${check.name}`;
       const namedInputs = {};
       for (const [name, patterns] of Object.entries(check.groups)) {
         namedInputs[name] = patterns.map(input => input.startsWith('!')
           ? `!{workspaceRoot}/${input.slice(1)}` : `{workspaceRoot}/${input}`);
       }
       namedInputs.default = Object.keys(namedInputs);
-      projects[root] = { name: check.Name, root, projectType: 'library', namedInputs,
+      projects[root] = { name: check.name, root, projectType: 'library', namedInputs,
         targets: { check: { inputs: ['default'] } } };
     }
     return { projects };

@@ -78,6 +78,9 @@ func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
 	if err := catalog.Validate(units); err != nil {
 		return Result{}, err
 	}
+	if err := validateOwnedRoots(units); err != nil {
+		return Result{}, err
+	}
 	if opts.Quick {
 		if !shaPattern.MatchString(opts.Base) || !shaPattern.MatchString(opts.SHA) {
 			return Result{}, ErrInvalid
@@ -111,6 +114,9 @@ func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
 	for _, revision := range []string{opts.Base, opts.SHA} {
 		loaded, err := catalog.LoadAtContext(ctx, root, revision, opts.Executables["git"])
 		if err != nil {
+			return Result{}, err
+		}
+		if err := validateOwnedRoots(loaded); err != nil {
 			return Result{}, err
 		}
 		if revision == opts.Base {
@@ -208,6 +214,9 @@ func Select(root string, units []catalog.Unit, changed []string, opts Options) (
 	if err := catalog.Validate(units); err != nil {
 		return Result{}, err
 	}
+	if err := validateOwnedRoots(units); err != nil {
+		return Result{}, err
+	}
 	if opts.Admission && !opts.Qualified {
 		return full(units, opts, "affected admission is not qualified")
 	}
@@ -219,6 +228,9 @@ func Select(root string, units []catalog.Unit, changed []string, opts Options) (
 	}
 	if len(changed) == 0 {
 		return full(units, opts, "empty or unavailable change classification")
+	}
+	if validatePathOwners(units, changed) != nil || validatePathOwners(opts.previous, changed) != nil {
+		return Result{}, ErrInvalid
 	}
 	direct := map[string]map[string]bool{}
 	var seeds []string

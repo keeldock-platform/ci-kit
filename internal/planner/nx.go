@@ -182,63 +182,6 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 	if _, e = privateCommand(ctx, analysis, "git", "init", "--quiet"); e != nil {
 		return nil, nil, "analysis git failure"
 	}
-	common, e := git(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if e != nil {
-		return nil, nil, "analysis git failure"
-	}
-	objectDir := filepath.Join(strings.TrimSpace(string(common)), "objects")
-	if strings.ContainsAny(objectDir, "\r\n") {
-		return nil, nil, "analysis git failure"
-	}
-	if !write(".git/objects/info/alternates", []byte(objectDir+"\n")) {
-		return nil, nil, "analysis git failure"
-	}
-	sha := opts.SHA
-	base := opts.Base
-	if !shaPattern.MatchString(sha) {
-		raw, e := git(ctx, root, "rev-parse", "HEAD")
-		if e != nil {
-			return nil, nil, "missing graph revision"
-		}
-		sha = strings.TrimSpace(string(raw))
-	}
-	if !shaPattern.MatchString(base) {
-		base = sha
-	}
-	if _, e = privateCommand(ctx, analysis, "git", "update-ref", "refs/heads/analysis-head", sha); e != nil {
-		return nil, nil, "analysis git failure"
-	}
-	if _, e = privateCommand(ctx, analysis, "git", "update-ref", "refs/heads/analysis-base", base); e != nil {
-		return nil, nil, "analysis git failure"
-	}
-	if _, e = privateCommand(ctx, analysis, "git", "symbolic-ref", "HEAD", "refs/heads/analysis-head"); e != nil {
-		return nil, nil, "analysis git failure"
-	}
-	if _, e = privateCommand(ctx, analysis, "git", "read-tree", sha); e != nil {
-		return nil, nil, "analysis git failure"
-	}
-	paths, e := git(ctx, root, "ls-tree", "-r", "--name-only", "-z", sha)
-	if e != nil || len(paths) > 8<<20 {
-		return nil, nil, "graph file census failure"
-	}
-	names := strings.Split(string(paths), "\x00")
-	if len(names) > 100001 {
-		return nil, nil, "graph file census bound"
-	}
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if !safeTransport(name) {
-			return nil, nil, "unrepresentable graph path"
-		}
-		if name == "nx.json" || name == "package.json" || name == "catalogue.json" || name == "adapter.cjs" || strings.HasPrefix(name, ".git/") {
-			continue
-		}
-		if !write(name, nil) {
-			return nil, nil, "graph file projection failure"
-		}
-	}
 	for _, f := range projection.Features {
 		if f.Root != "." {
 			if os.MkdirAll(filepath.Join(analysis, filepath.FromSlash(f.Root)), 0700) != nil {
@@ -276,6 +219,7 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 	for _, edge := range projection.CheckEdges {
 		dependencies[edge[0]] = append(dependencies[edge[0]], edge[1])
 	}
+	recordInputReasons(projection, changed, dependencies)
 	return projects, dependencies, ""
 }
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
@@ -323,6 +267,8 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 	// Read actual package references under every owned feature; lock inputs remain
 	// descriptor policy and changing any lock selects full before this adapter.
 	packages := map[string]string{}
+	packageRoots := map[string]string{}
+	resolvedPackages := map[[2]string]bool{}
 	deps := map[string][]string{}
 	cargoManifests := []string{}
 	unclassifiedRust := ""
@@ -416,11 +362,13 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		if json.Unmarshal(raw, &pkg) != nil {
 			return ErrInvalid
 		}
+		sourceFiles[rel] = string(raw)
 		if pkg.Name != "" {
 			if packages[pkg.Name] != "" && packages[pkg.Name] != id {
 				return ErrInvalid
 			}
 			packages[pkg.Name] = id
+			packageRoots[pkg.Name] = filepath.ToSlash(filepath.Dir(rel))
 		}
 		for _, m := range []map[string]string{pkg.Dependencies, pkg.DevDependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
 			for name := range m {
@@ -448,6 +396,9 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 	}
 	importPattern := regexp.MustCompile(`(?:from\s*|import\s*)['"]([^'"]+)['"]`)
 	for rel, source := range sourceFiles {
+		if filepath.Base(rel) == "package.json" {
+			continue
+		}
 		from := owner(rel)
 		for _, match := range importPattern.FindAllStringSubmatch(source, -1) {
 			spec := match[1]
@@ -459,23 +410,20 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 				if _, e := config.SafePath(root, targetRel); e != nil {
 					return projection, "unresolved TypeScript input"
 				}
-				target := owner(targetRel)
-				if target == "" {
-					return projection, "unowned TypeScript input"
+				targets, reason := relativeTargets(root, targetRel, source, spec, sourceFiles)
+				if reason != "" {
+					return projection, reason
 				}
-				found := false
-				for _, candidate := range []string{targetRel, targetRel + ".ts", targetRel + ".tsx", targetRel + ".js", targetRel + ".jsx", targetRel + "/index.ts", targetRel + "/index.js"} {
-					if st, e := os.Lstat(filepath.Join(root, filepath.FromSlash(candidate))); e == nil && st.Mode().IsRegular() {
-						found = true
-						break
+				for _, file := range targets {
+					target := owner(file)
+					if target == "" {
+						return projection, "unowned TypeScript input"
 					}
-				}
-				if !found {
-					return projection, "unresolved TypeScript input"
-				}
-				if target != from {
+					if target == from {
+						continue
+					}
 					edges[[2]string{from, target}] = true
-					scopedImport(&projection, byID[from], target, rel)
+					scopedImport(&projection, byID[from], target, rel, source)
 				}
 			} else {
 				pkg := spec
@@ -492,14 +440,32 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 					return projection, "undeclared package import"
 				}
 				if target := packages[pkg]; target != "" && target != from {
-					edges[[2]string{from, target}] = true
-					scopedImport(&projection, byID[from], target, rel)
+					targets, reason := packageTargets(packageImport{Specifier: spec,
+						Source: source, Root: packageRoots[pkg], Files: sourceFiles})
+					if reason != "" {
+						return projection, reason
+					}
+					for _, file := range targets {
+						target = owner(file)
+						if target == "" {
+							return projection, "unowned package export"
+						}
+						if target == from {
+							continue
+						}
+						edges[[2]string{from, target}] = true
+						scopedImport(&projection, byID[from], target, rel, source)
+					}
+					resolvedPackages[[2]string{from, pkg}] = true
 				}
 			}
 		}
 	}
 	for id, names := range deps {
 		for _, name := range names {
+			if resolvedPackages[[2]string{id, name}] {
+				continue
+			}
 			if target := packages[name]; target != "" && target != id {
 				edges[[2]string{id, target}] = true
 			}
@@ -512,48 +478,16 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		if e != nil {
 			return projection, "locked cargo metadata unavailable"
 		}
-		// Cargo's snake-case manifest field is intentionally explicit below.
-		var rawMeta struct {
-			WorkspaceRoot string `json:"workspace_root"`
-			Packages      []struct {
-				ID           string `json:"id"`
-				ManifestPath string `json:"manifest_path"`
-			} `json:"packages"`
-			Resolve *struct {
-				Nodes []struct {
-					ID           string   `json:"id"`
-					Dependencies []string `json:"dependencies"`
-				}
-			} `json:"resolve"`
+		resolved, workspace, reason := cargoEdges(out, root, owner)
+		if reason != "" {
+			return projection, reason
 		}
-		if json.Unmarshal(out, &rawMeta) != nil || rawMeta.Resolve == nil {
-			return projection, "invalid cargo metadata"
-		}
-		if cargoRoots[rawMeta.WorkspaceRoot] {
+		if cargoRoots[workspace] {
 			continue
 		}
-		cargoRoots[rawMeta.WorkspaceRoot] = true
-		packageIDs := map[string]string{}
-		for _, p := range rawMeta.Packages {
-			rel, e := filepath.Rel(root, p.ManifestPath)
-			if e == nil && !strings.HasPrefix(rel, "..") {
-				packageIDs[p.ID] = owner(filepath.ToSlash(rel))
-				if packageIDs[p.ID] == "" {
-					return projection, "unowned local cargo package"
-				}
-			}
-		}
-		for _, n := range rawMeta.Resolve.Nodes {
-			from := packageIDs[n.ID]
-			if from == "" {
-				continue
-			}
-			for _, d := range n.Dependencies {
-				to := packageIDs[d]
-				if to != "" && from != to {
-					edges[[2]string{from, to}] = true
-				}
-			}
+		cargoRoots[workspace] = true
+		for _, edge := range resolved {
+			edges[edge] = true
 		}
 	}
 	for edge := range edges {

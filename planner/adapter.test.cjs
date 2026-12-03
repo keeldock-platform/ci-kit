@@ -29,3 +29,26 @@ test('projects and product dependencies use the public plugin contract', { skip:
     assert.equal(edges[0].sourceFile, 'beta/ci-unit.json');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('check nodes retain independent inputs and implicit consumer edges',
+  { skip: !plugin && 'reviewed dependencies are not provisioned' }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-check-test-'));
+    try {
+      const checks = [
+        { name: 'plugin-alpha#unit', groups: { direct: ['alpha/src/**'] } },
+        { name: 'plugin-beta#unit', groups: { direct: ['beta/src/**', '!beta/src/native/**'] } },
+        { name: 'plugin-beta#integration', groups: { direct: ['beta/src/native/**'] } },
+      ];
+      const checkEdges = [['plugin-beta#unit', 'plugin-alpha#unit']];
+      fs.writeFileSync(path.join(root, 'catalogue.json'), JSON.stringify({ checks, checkEdges }));
+      const context = { workspaceRoot: root };
+      const results = await plugin.createNodes[1](['catalogue.json'], {}, context);
+      const nodes = results[0][1].projects;
+      assert.deepEqual(Object.keys(nodes).sort(), checks.map(c => `.ci-checks/${c.name}`).sort());
+      assert.deepEqual(nodes['.ci-checks/plugin-beta#unit'].namedInputs.direct,
+        ['{workspaceRoot}/beta/src/**', '!{workspaceRoot}/beta/src/native/**']);
+      assert.deepEqual(plugin.createDependencies({}, context), [{
+        source: 'plugin-beta#unit', target: 'plugin-alpha#unit', type: 'implicit',
+      }]);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
