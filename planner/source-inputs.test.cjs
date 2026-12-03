@@ -72,7 +72,7 @@ test('filesystem API aliases, promises and streams cannot silently omit a read',
     'const {readFile: read} = fs.promises; read(input)',
     'const handle = await fs.promises.open(input); await handle.readFile()',
     'fs[operation](input)', 'const read = fs.customReader; read(input)',
-    'consume(fs)',
+    'consume(fs)', 'require("node:fs").customReader(input)',
   ];
   for (const form of forms) {
     const result = extract(request({ 'alpha/test.ts': 'import * as fs from "node:fs"; '

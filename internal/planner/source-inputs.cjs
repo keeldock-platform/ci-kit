@@ -223,6 +223,9 @@ function importResolver(state) {
   const { ts, source, program, checker, options, host, packages, external,
     emit, issue, name } = state;
   return (node, spec) => {
+    if (['fs', 'fs/promises'].includes(spec.replace(/^node:/, ''))) {
+      issue(name, 'filesystem module requires conservative input classification');
+    }
     const resolution = ts.resolveModuleName(spec, source.fileName, options, host).resolvedModule;
     if (!resolution) {
       if (spec.startsWith('.')) {
