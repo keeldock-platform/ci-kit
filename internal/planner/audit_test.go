@@ -91,9 +91,11 @@ func TestRustSyntaxDistinguishesInputsFromCommentsAndStrings(t *testing.T) {
 	source := "// include_str!(\"comment.txt\")\n" +
 		"const DECOY: &str = r#\"include_str!(\"string.txt\")\"#;\n" +
 		"const REAL: &str = include_str!(\"../fixture.json\");\n" +
+		"#[path=\"../module.rs\"] mod input_module;\n" +
 		"fn f() { std::env::var(\"INPUT\"); }\n"
 	writeFixture(t, root, "alpha/src/lib.rs", []byte(source))
 	writeFixture(t, root, "alpha/fixture.json", []byte("{}"))
+	writeFixture(t, root, "alpha/module.rs", []byte("pub fn value() {}"))
 	a := &graphAudit{root: root, opts: AuditOptions{
 		Executables:      map[string]string{"ast-grep": tool},
 		RustParserSHA256: fmt.Sprintf("%x", sha256.Sum256(bytes)),
@@ -103,7 +105,11 @@ func TestRustSyntaxDistinguishesInputsFromCommentsAndStrings(t *testing.T) {
 	ctx = context.WithValue(ctx, auditKey{}, a)
 	auditRust(ctx, root, map[string]string{"alpha/src/lib.rs": ""},
 		func(string) string { return "plugin-alpha" })
-	if len(a.actual) != 1 || a.actual[0].Input != "alpha/fixture.json" {
+	if len(a.actual) != 2 || !slices.ContainsFunc(a.actual, func(edge SourceEdge) bool {
+		return edge.Input == "alpha/fixture.json"
+	}) || !slices.ContainsFunc(a.actual, func(edge SourceEdge) bool {
+		return edge.Input == "alpha/module.rs"
+	}) {
 		t.Fatalf("syntax extraction failed or included a decoy: %+v / %+v", a.actual, a.unknown)
 	}
 	if len(a.unknown) != 1 || a.unknown[0].Reason != "runtime environment input" {

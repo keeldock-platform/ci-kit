@@ -90,9 +90,13 @@ func rustInputRules() string {
 	imports := map[string]any{"all": []any{
 		map[string]any{"kind": "use_declaration"}, map[string]any{"regex": `(?:std|tokio)::(?:fs|env)`},
 	}}
+	modulePath := map[string]any{"all": []any{
+		map[string]any{"kind": "attribute_item"},
+		map[string]any{"regex": `^#\s*\[\s*path\s*=`},
+	}}
 	rules := []map[string]any{
 		{"id": "input-observation", "language": "Rust", "severity": "hint",
-			"rule": map[string]any{"any": []any{macro, call, imports}}},
+			"rule": map[string]any{"any": []any{macro, call, imports, modulePath}}},
 		{"id": "syntax-unknown", "language": "Rust", "severity": "hint",
 			"rule": map[string]any{"any": []any{map[string]any{"kind": "ERROR"},
 				map[string]any{"all": []any{map[string]any{"kind": "macro_definition"},

@@ -21,6 +21,7 @@ var fsRead = regexp.MustCompile(`\b(?:fs::(?:read_to_string|read|read_dir)|File:
 var literalRead = regexp.MustCompile(
 	`\b(?:fs::(?:read_to_string|read|read_dir)|File::open)\s*\(\s*"([^"\n]+)"`)
 var envRead = regexp.MustCompile(`(?:std::)?env::(?:var|var_os)\s*\(`)
+var modulePath = regexp.MustCompile(`^#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]$`)
 
 // Reads retains dynamic operations as unknowns; literal includes are relative to their source.
 func Reads(file, source string) []Read {
@@ -32,6 +33,13 @@ func Reads(file, source string) []Read {
 		return nil
 	}
 	result := []Read{}
+	if match := modulePath.FindStringSubmatch(source); match != nil {
+		input := path.Clean(path.Join(path.Dir(file), match[1]))
+		if strings.HasPrefix(match[1], "/") || input == ".." || strings.HasPrefix(input, "../") {
+			return []Read{{Unknown: "external Rust module input"}}
+		}
+		return []Read{{Path: input, Kind: "rust-module-file"}}
+	}
 	matches := include.FindAllStringSubmatch(source, -1)
 	for _, match := range matches {
 		input := path.Clean(path.Join(path.Dir(file), match[2]))
@@ -56,8 +64,12 @@ func Reads(file, source string) []Read {
 		result = append(result, Read{Unknown: "environment import needs input classification"})
 	}
 	for _, match := range rerun.FindAllStringSubmatch(source, -1) {
-		result = append(result, Read{Path: path.Join(path.Dir(file), match[1]),
-			Kind: "cargo-rerun-input"})
+		if path.Base(file) == "build.rs" {
+			result = append(result, Read{Path: path.Join(path.Dir(file), match[1]),
+				Kind: "cargo-rerun-input"})
+		} else {
+			result = append(result, Read{Unknown: "build input producer requires classification"})
+		}
 	}
 	if strings.Contains(source, "rerun-if-env-changed=") {
 		result = append(result, Read{Unknown: "build environment input"})

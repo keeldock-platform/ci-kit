@@ -162,7 +162,15 @@ function visitFile(state) {
         else emit(name, input, operation.member.endsWith('readdirSync')
           ? 'directory-read' : 'path-read');
       }
-      if (callee === 'eval' || callee === 'createRequire') issue(name, 'dynamic source execution');
+      if (['eval', 'Function', 'createRequire'].includes(callee)
+        || operation?.module === 'vm'
+        || (operation?.module === 'module' && operation.member === 'createRequire')) {
+        issue(name, 'dynamic source execution');
+      }
+      if (ts.isPropertyAccessExpression(node.expression)
+        && ['require', 'constructor'].includes(node.expression.name.text)) {
+        issue(name, 'unclassified module loader');
+      }
     }
     if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
       issue(name, `environment input: ${node.name.text}`);
@@ -174,6 +182,10 @@ function visitFile(state) {
       && value(node.argumentExpression) === 'env') issue(name, 'environment object input');
     if (ts.isNewExpression(node) && node.expression.getText(source) === 'Function') {
       issue(name, 'dynamic source execution');
+    }
+    if (ts.isIdentifier(node) && node.text === 'require'
+      && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      issue(name, 'aliased module loader');
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
       && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
