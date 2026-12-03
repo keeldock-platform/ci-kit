@@ -156,8 +156,11 @@ function visitFile(state) {
       if (callee === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const spec = value(node.arguments[0]);
         const shadowed = callee === 'require' && checker.getSymbolAtLocation(node.expression);
-        if (spec === undefined || shadowed) issue(name, 'dynamic module input');
-        else resolveImport(node.arguments[0], spec);
+        if (!node.arguments[0] || !ts.isStringLiteralLike(node.arguments[0])
+          || spec === undefined || shadowed) {
+          issue(name, 'dynamic module input');
+        }
+        if (spec !== undefined && !shadowed) resolveImport(node.arguments[0], spec);
       }
       if (fileRead.test(operation?.member || callee)) {
         const input = value(node.arguments[0]);
@@ -206,28 +209,36 @@ function visitFile(state) {
 
 function classifyFilesystemReference(state, node) {
   const { ts, issue, name } = state;
-    if (ts.isIdentifier(node)) {
-      const operation = nodeOperation(state, node);
-      if (['fs', 'fs/promises'].includes(operation?.module)
-        && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)
-        && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
-        issue(name, 'filesystem API reference requires classification');
-      }
+  // Capabilities can escape through aliases, destructuring or reflective loaders.
+  // Without a complete proof, neither their roots nor computed access may narrow CI.
+  if (ts.isIdentifier(node) && ['process', 'globalThis', 'module'].includes(node.text)) {
+    issue(name, 'runtime capability root is unclassified');
+  }
+  if (ts.isElementAccessExpression(node)) {
+    issue(name, 'computed member access is unclassified');
+  }
+  if (ts.isIdentifier(node)) {
+    const operation = nodeOperation(state, node);
+    if (['fs', 'fs/promises', 'module', 'process'].includes(operation?.module)
+      && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)
+      && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+      issue(name, 'filesystem API reference requires classification');
     }
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const operation = nodeOperation(state, node);
-      if (['fs', 'fs/promises'].includes(operation?.module)
-        && (!fileRead.test(operation.member) || /(?:^|\.)(?:open|openSync)$/.test(operation.member))) {
-        issue(name, 'filesystem API requires classification');
-      }
+  }
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    const operation = nodeOperation(state, node);
+    if (['fs', 'fs/promises'].includes(operation?.module)
+      && (!fileRead.test(operation.member) || /(?:^|\.)(?:open|openSync)$/.test(operation.member))) {
+      issue(name, 'filesystem API requires classification');
     }
+  }
 }
 
 function importResolver(state) {
   const { ts, source, program, checker, options, host, packages, external,
     emit, issue, name } = state;
   return (node, spec) => {
-    if (['fs', 'fs/promises'].includes(spec.replace(/^node:/, ''))) {
+    if (['fs', 'fs/promises', 'module', 'process'].includes(spec.replace(/^node:/, ''))) {
       issue(name, 'filesystem module requires conservative input classification');
     }
     const resolution = ts.resolveModuleName(spec, source.fileName, options, host).resolvedModule;

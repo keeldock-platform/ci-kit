@@ -93,3 +93,34 @@ test('FileHandle parameters cannot silently hide reads', () => {
     assert.ok(result.unknown.length, operation);
   }
 });
+
+
+test('unresolved filesystem capabilities deny by default', () => {
+  const forms = [
+    'const fs = process.getBuiltinModule("fs"); fs["read" + "FileSync"](input)',
+    'const get = process.getBuiltinModule; const fs = get("fs"); fs.readFileSync(input)',
+    'const {getBuiltinModule: get} = process; get("fs")[operation](input)',
+    'const fs = process.binding("fs"); fs[operation](input)',
+    'const p = process; const bind = p.binding; bind("fs")[operation](input)',
+    'const load = module.createRequire(import.meta.url); load("fs")[operation](input)',
+    'import {createRequire as factory} from "node:module"; factory(url)("fs")[key](input)',
+    'const name = "node:fs"; require(name)[operation](input)',
+    'const name = "node:fs"; (await import(name))[operation](input)',
+    'globalThis[key]("fs")[operation](input)',
+    'globalThis["process"]["getBuiltinModule"]("fs")[operation](input)',
+    'process[key]("fs")[operation](input)',
+    'import * as fs from "node:fs"; fs[key](input)',
+    'import fs from "node:fs/promises"; fs[key](input)',
+    'import fs from "node:fs"; fs.promises[key](input)',
+    'export function read(handle) { return handle[key](input); }',
+    'export function read(handle) { const member = handle[key]; return member(input); }',
+    'const object = globalThis; const get = object.getBuiltinModule; get("fs")[key](input)',
+    'import {getBuiltinModule as get} from "node:process"; get("fs")[key](input)',
+  ];
+  for (const form of forms) {
+    const result = extract(request({ 'alpha/test.ts':
+      'const input = new URL("../data/a.json", import.meta.url); ' + form,
+    'data/a.json': '{}' }));
+    assert.ok(result.unknown.length, form);
+  }
+});
