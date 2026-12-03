@@ -94,3 +94,24 @@ func TestAdversarialUnknownFallsBackFull(t *testing.T) {
 		t.Fatal("unknown narrowed")
 	}
 }
+
+func TestAdversarialUnsupportedDeclarationsBroaden(t *testing.T) {
+	root := t.TempDir()
+	a := unitOnly("plugin-alpha", "alpha", "web-linux")
+	b := unitOnly("plugin-beta", "beta", "web-linux")
+	a.Inputs, a.DependsOn = []string{"alpha/not-used.txt"}, []string{b.ID}
+	writeFixture(t, root, "alpha/not-used.txt", []byte("data"))
+	writeFixture(t, root, "beta/data.txt", []byte("data"))
+	opts := nxOptions(t)
+	opts.Audit = &AuditOptions{Executables: opts.Executables}
+	units := []catalog.Unit{a, b}
+	report := Audit(context.Background(), root, units, *opts.Audit)
+	result, err := Select(root, units, []string{"alpha/not-used.txt"}, opts)
+	t.Logf("audit=%+v selected=%v fallback=%v", report, ids(result), result.FullFallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.FullFallback {
+		t.Fatal("unsupported declarations did not broaden FULL")
+	}
+}

@@ -70,6 +70,9 @@ func projectWithAudit(ctx context.Context, root string, units []catalog.Unit,
 	if reason == "" && len(a.unknown) > 0 {
 		reason = "unresolved source inputs"
 	}
+	if reason == "" && len(compareAudit(units, a).Findings) > 0 {
+		reason = "source graph audit findings"
+	}
 	return p, reason
 }
 
