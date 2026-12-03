@@ -1,6 +1,12 @@
 package planner
 
-import "testing"
+import (
+	"context"
+	"github.com/keeldock-platform/ci-kit/internal/catalog"
+	"path/filepath"
+	"slices"
+	"testing"
+)
 
 func TestCargoConfigurationRefusesUnsupportedSyntax(t *testing.T) {
 	for _, raw := range []string{
@@ -35,5 +41,36 @@ func TestCargoConfigurationRefusesUnsupportedSyntax(t *testing.T) {
 	}
 	if !safeCargoConfiguration([]byte("[toolchain]\nchannel='1.99.1'"), true) {
 		t.Fatal("refused pinned toolchain")
+	}
+}
+
+func TestCargoConfigurationPathAliasesRefuseBeforeMetadata(t *testing.T) {
+	for _, location := range []string{
+		".CARGO/config.toml", ".cargo/CONFIG.TOML", ".cargo/Config",
+		"alpha/NeStEd/.CaRgO/CoNfIg.ToMl", "café/.CARGO/config.toml",
+		"cafe\u0301/nested/.cargo/config.toml", "cafe\u0301/.CaRgO/CONFIG",
+		"one/.CARGO/two/.cargo/CONFIG.TOML", "RUST-TOOLCHAIN.TOML",
+		"cafe\u0301/nested/RuSt-ToOlChAiN", "ruſt-toolchain.toml",
+	} {
+		t.Run(location, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, location, []byte("# inert content still has ambiguous spelling\n"))
+			writeFixture(t, root, "alpha/Cargo.toml", []byte("[package]\nname='alpha'\nversion='0.1.0'"))
+			a := &graphAudit{root: root}
+			if err := a.configuration(filepath.Join(root, location), location); err != nil {
+				t.Fatal(err)
+			}
+			if !a.cargoBlocked || len(a.unknown) == 0 {
+				t.Fatalf("alias accepted: %s", location)
+			}
+			report := Audit(context.Background(), root,
+				[]catalog.Unit{unitOnly("plugin-alpha", "alpha", "web-linux")}, AuditOptions{})
+			if !slices.ContainsFunc(report.Findings, func(f AuditFinding) bool {
+				return f.Source == "alpha/Cargo.toml" &&
+					f.Reason == "Cargo configuration blocks safe extraction"
+			}) {
+				t.Fatalf("metadata was not blocked: %+v", report)
+			}
+		})
 	}
 }

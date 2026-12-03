@@ -252,10 +252,7 @@ func hasJavaScript(files map[string]string) bool {
 }
 
 func (a *graphAudit) configuration(file, rel string) error {
-	name := filepath.Base(file)
-	cargo := filepath.Base(filepath.Dir(file)) == ".cargo" &&
-		(name == "config" || name == "config.toml")
-	toolchain := strings.HasPrefix(name, "rust-toolchain")
+	cargo, toolchain, alias := cargoConfigurationPath(file)
 	if !cargo && !toolchain {
 		return nil
 	}
@@ -266,7 +263,7 @@ func (a *graphAudit) configuration(file, rel string) error {
 	}
 	// No TOML parser is vendored. Only empty/comment-only Cargo config is provably
 	// inert; every other representation (including quoted/dotted keys) refuses.
-	unsafe := !safeCargoConfiguration(raw, toolchain)
+	unsafe := alias || !safeCargoConfiguration(raw, toolchain)
 	if unsafe {
 		a.unresolved(rel, "executable Cargo configuration is unclassified")
 		a.cargoBlocked = true
