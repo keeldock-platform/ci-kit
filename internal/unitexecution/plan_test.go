@@ -65,6 +65,36 @@ func TestIndependentCanonicalSnapshotsHaveEqualPlans(t *testing.T) {
 	}
 }
 
+func TestCanonicalPlanDoesNotBindAnExecutorCheckoutPath(t *testing.T) {
+	task := sourceFixture(t)
+	first, err := FullSnapshot(context.Background(), task)
+	if err != nil {
+		t.Fatal("first snapshot")
+	}
+	destination := filepath.Join(t.TempDir(), "second-source")
+	if err = exec.Command(task.Executables["git"], "clone", "--quiet", "--no-hardlinks",
+		task.Sources["sample"].Root, destination).Run(); err != nil {
+		t.Fatal("local exact-SHA fixture clone")
+	}
+	destination, err = filepath.EvalSymlinks(destination)
+	if err != nil {
+		t.Fatal("physical clone root")
+	}
+	task.Sources["sample"] = catalog.CompositionSource{Root: destination, SHA: task.SourceSHA}
+	second, err := FullSnapshot(context.Background(), task)
+	if err != nil {
+		t.Fatal("executor snapshot")
+	}
+	a, _ := json.Marshal(first.Plan)
+	b, _ := json.Marshal(second.Plan)
+	if string(a) != string(b) {
+		t.Fatal("private plan digest depends on per-job checkout location")
+	}
+	if first.Origins["rust"] == second.Origins["rust"] {
+		t.Fatal("fixture did not change physical source custody")
+	}
+}
+
 func TestDirtyIgnoredMissingBaseOrWrongSourceRefuse(t *testing.T) {
 	request := sourceFixture(t)
 	baseline := request.SourceSHA
