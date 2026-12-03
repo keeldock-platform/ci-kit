@@ -41,6 +41,16 @@ func execute(ctx context.Context, args []string) error {
 			return err
 		}
 		output = result
+	case "reports":
+		var request unitexecution.ReportRequest
+		if config.Read(args[1], &request, 8<<20) != nil {
+			return errors.New("unit-control-refused")
+		}
+		result, err := unitexecution.ObserveReports(ctx, request)
+		if err != nil {
+			return err
+		}
+		output = result
 	default:
 		return errors.New("unit-control-refused")
 	}

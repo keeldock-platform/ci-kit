@@ -34,12 +34,19 @@ type Snapshot struct {
 	Shared    map[string]catalog.Shared `json:"shared"`
 }
 
-func verifySource(ctx context.Context, source catalog.CompositionSource) error {
+func verifyHead(ctx context.Context, source catalog.CompositionSource) error {
 	if !protocol.SHA(source.SHA) || !filepath.IsAbs(source.Root) {
 		return ErrBinding
 	}
 	head, err := provider.Git(ctx, source.Root, 1024, "rev-parse", "HEAD")
 	if err != nil || strings.TrimSpace(string(head)) != source.SHA {
+		return ErrBinding
+	}
+	return nil
+}
+
+func verifySource(ctx context.Context, source catalog.CompositionSource) error {
+	if verifyHead(ctx, source) != nil {
 		return ErrBinding
 	}
 	dirty, err := provider.Git(ctx, source.Root, 1<<20, "status", "--porcelain", "-z",
