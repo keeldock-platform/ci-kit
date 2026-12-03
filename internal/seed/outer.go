@@ -52,6 +52,9 @@ func padding(source io.Reader, length int64) error {
 // ReadOuter accepts only fixed ustar metadata into an already-private, pinned directory handle.
 // It never follows archive paths, invokes extraction, or opens plaintext before authentication.
 func ReadOuter(source io.Reader, root *os.Root) ([]byte, *os.File, error) {
+	if privateRoot(root) != nil {
+		return nil, nil, ErrSecurity
+	}
 	limited := &io.LimitedReader{R: source, N: MaxOuter + 1}
 	size, err := readHeader(limited, "envelope.json", MaxEnvelope)
 	if err != nil {
@@ -76,6 +79,9 @@ func ReadOuter(source io.Reader, root *os.Root) ([]byte, *os.File, error) {
 			root.Remove("seed.age")
 		}
 	}()
+	if freshFile(file) != nil {
+		return nil, nil, ErrSecurity
+	}
 	if _, err = io.CopyN(file, limited, size); err != nil || padding(limited, (512-size%512)%512) != nil ||
 		padding(limited, 1024) != nil {
 		return nil, nil, ErrSecurity

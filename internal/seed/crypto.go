@@ -50,6 +50,9 @@ func paddedSize(prefix, payload int64) (int64, int64, error) {
 // Encrypt pads inside the authenticated age stream to the smallest exact ciphertext bucket.
 // The input is one bounded zstd frame, not a Cargo home or a source directory.
 func Encrypt(payload *os.File, recipient *age.X25519Recipient, target *os.File) (int64, string, error) {
+	if recipient == nil || freshFile(target) != nil {
+		return 0, "", ErrSecurity
+	}
 	info, err := payload.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > MaxCiphertext {
 		return 0, "", ErrSecurity
@@ -92,7 +95,7 @@ type CryptoAuthority struct {
 // Decrypt returns no payload until producer authentication and complete age EOF integrity pass.
 // target must be a fresh private quarantine file, never a usable cache/configuration directory.
 func Decrypt(raw []byte, ciphertext, target *os.File, authority CryptoAuthority) (*io.SectionReader, error) {
-	if authority.Identity == nil || Authenticate(raw, ciphertext, authority.Current,
+	if authority.Identity == nil || freshFile(target) != nil || Authenticate(raw, ciphertext, authority.Current,
 		authority.Public, authority.Now) != nil {
 		return nil, ErrSecurity
 	}

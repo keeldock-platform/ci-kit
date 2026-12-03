@@ -7,9 +7,21 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/keeldock-platform/ci-kit/internal/process"
 )
+
+func quarantineFixture(t *testing.T) (*os.Root, error) {
+	t.Helper()
+	directory := filepath.Join(t.TempDir(), "quarantine")
+	if process.MakePrivateDir(directory) != nil {
+		return nil, ErrSecurity
+	}
+	return os.OpenRoot(directory)
+}
 
 type zeroReader struct{}
 
@@ -34,7 +46,7 @@ func outerStream(t *testing.T, raw []byte, size int64) io.Reader {
 }
 
 func TestBoundedOuterAuthenticatesCurrentBytesBeforeDecrypt(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := quarantineFixture(t)
 	if err != nil {
 		t.Fatal("fixture directory")
 	}
@@ -67,7 +79,7 @@ func TestBoundedOuterAuthenticatesCurrentBytesBeforeDecrypt(t *testing.T) {
 func TestPreauthenticationHeadersRefuseWithoutAnyPromotion(t *testing.T) {
 	base, _ := fixedHeader("envelope.json", 2)
 	for _, offset := range []int{0, 100, 108, 116, 136, 148, 156, 157, 257, 263, 265, 345, 500} {
-		root, err := os.OpenRoot(t.TempDir())
+		root, err := quarantineFixture(t)
 		if err != nil {
 			t.Fatal("fixture directory")
 		}
@@ -87,7 +99,7 @@ func TestPreauthenticationHeadersRefuseWithoutAnyPromotion(t *testing.T) {
 
 func TestTruncatedAndWrongBucketCiphertextLeavesNoUsableFile(t *testing.T) {
 	for _, size := range []int64{1, 250000001, MaxCiphertext + 1, 250000000} {
-		root, err := os.OpenRoot(t.TempDir())
+		root, err := quarantineFixture(t)
 		if err != nil {
 			t.Fatal("fixture directory")
 		}

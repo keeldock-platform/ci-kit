@@ -45,7 +45,7 @@ func (e Envelope) validate(now int64) error {
 	if e.Schema != "seed-v1" || e.Epoch < 1 || e.Generation < 1 || e.Generation > 9007199254740991 ||
 		e.IssuedAt < e.Epoch || e.IssuedAt > now || e.ExpiresAt <= now ||
 		e.ExpiresAt <= e.IssuedAt || e.ExpiresAt-e.IssuedAt > 604800 ||
-		e.ExpiresAt-e.Epoch > 2592000 || e.OpaqueKey != key ||
+		e.ExpiresAt-e.Epoch > 2592000 || !hmac.Equal([]byte(e.OpaqueKey), []byte(key)) ||
 		!protocol.Digest(e.IdentityCommitment) || !protocol.Digest(e.CiphertextSHA256) ||
 		!protocol.Digest(e.SignatureKeyID) || !protocol.SHA(e.ProducerControlSHA) ||
 		e.ProducerRepo != "keeldock-platform/platform-ci" ||
@@ -98,7 +98,15 @@ func Sign(envelope Envelope, key ed25519.PrivateKey, now int64) (Envelope, error
 func Verify(raw []byte, current Envelope, key ed25519.PublicKey, now int64) (Envelope, error) {
 	var envelope Envelope
 	if config.Decode(raw, &envelope, MaxEnvelope) != nil || envelope.validate(now) != nil ||
-		!reflect.DeepEqual(current, envelope) || len(key) != ed25519.PublicKeySize {
+		len(key) != ed25519.PublicKeySize || len(envelope.Signature) != 88 ||
+		!EqualCommitment(current.IdentityCommitment, envelope.IdentityCommitment) ||
+		!hmac.Equal([]byte(current.OpaqueKey), []byte(envelope.OpaqueKey)) {
+		return Envelope{}, ErrSecurity
+	}
+	compare := envelope
+	compare.IdentityCommitment, current.IdentityCommitment = "", ""
+	compare.OpaqueKey, current.OpaqueKey = "", ""
+	if !reflect.DeepEqual(current, compare) {
 		return Envelope{}, ErrSecurity
 	}
 	encoded, err := encode(envelope, MaxEnvelope)
