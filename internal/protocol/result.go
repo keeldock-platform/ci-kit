@@ -56,6 +56,7 @@ type Local struct {
 	LogDir      *string  `json:"log_dir"`
 	Data        any      `json:"data"`
 }
+
 // WorkBinding identifies one opaque execution in an authenticated private expected-work manifest.
 type WorkBinding struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
