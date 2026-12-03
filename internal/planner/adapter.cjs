@@ -7,6 +7,20 @@ const { createNodesFromFiles, DependencyType } = require('@nx/devkit');
 const createFeatureNodes = (file, options, context) => {
   const projection = JSON.parse(fs.readFileSync(path.join(context.workspaceRoot, file), 'utf8'));
   const projects = {};
+  if (projection.checks) {
+    for (const check of projection.checks) {
+      const root = `.ci-checks/${check.Name}`;
+      const namedInputs = {};
+      for (const [name, patterns] of Object.entries(check.groups)) {
+        namedInputs[name] = patterns.map(input => input.startsWith('!')
+          ? `!{workspaceRoot}/${input.slice(1)}` : `{workspaceRoot}/${input}`);
+      }
+      namedInputs.default = Object.keys(namedInputs);
+      projects[root] = { name: check.Name, root, projectType: 'library', namedInputs,
+        targets: { check: { inputs: ['default'] } } };
+    }
+    return { projects };
+  }
   for (const feature of projection.features) {
     const inputs = feature.inputs.map((input) => `{workspaceRoot}/${input}`);
     projects[feature.root] = {
@@ -26,6 +40,11 @@ exports.createNodes = createNodes;
 exports.createNodesV2 = createNodes;
 exports.createDependencies = (options, context) => {
   const projection = JSON.parse(fs.readFileSync(path.join(context.workspaceRoot, 'catalogue.json'), 'utf8'));
+  if (projection.checks) {
+    return (projection.checkEdges || []).map(([source, target]) => ({
+      source, target, type: DependencyType.implicit,
+    }));
+  }
   const roots = Object.fromEntries(projection.features.map(f => [f.name, f.root]));
   return projection.edges.map(([source, target]) => ({
     source, target, type: DependencyType.static, sourceFile: `${roots[source]}/ci-unit.json`,

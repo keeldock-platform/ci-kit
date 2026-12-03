@@ -33,8 +33,11 @@ type nxFeature struct {
 	Checks []string `json:"checks"`
 }
 type nxProjection struct {
-	Features []nxFeature `json:"features"`
-	Edges    [][2]string `json:"edges"`
+	Features   []nxFeature         `json:"features"`
+	Edges      [][2]string         `json:"edges"`
+	Checks     []nxCheck           `json:"checks,omitempty"`
+	CheckEdges [][2]string         `json:"checkEdges,omitempty"`
+	Scopes     map[string][]string `json:"-"`
 }
 
 func cleanEnv() []string {
@@ -143,7 +146,7 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 	if pkg.Version != "23.3.2" {
 		return nil, nil, "graph version mismatch"
 	}
-	projection, reason := projectMetadata(ctx, root, units)
+	projection, reason := projectRevisions(ctx, root, units, opts)
 	if reason != "" {
 		return nil, nil, reason
 	}
@@ -243,23 +246,23 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 			}
 		}
 	}
-	// Exact object diff is authoritative. Synthetic direct-path tests may supply an
-	// explicit file list only when all names are losslessly representable.
-	args := []string{filepath.Join(toolDir, "node_modules/nx/dist/bin/nx.js"), "show", "projects", "--affected", "--base=" + base, "--head=" + sha, "--json"}
-	if opts.Base == "" && opts.SHA == "" {
-		args = []string{args[0], "show", "projects", "--affected", "--files=" + strings.Join(changed, ","), "--json"}
+	projected, e := projectedChanges(analysis, projection, changed)
+	if e != nil {
+		return nil, nil, "check input projection unavailable"
 	}
+	args := []string{filepath.Join(toolDir, "node_modules/nx/dist/bin/nx.js"),
+		"show", "projects", "--affected", "--files=" + strings.Join(projected, ","), "--json"}
 	out, e := privateCommand(ctx, analysis, "node", args...)
 	if e != nil {
 		return nil, nil, "affected graph unavailable"
 	}
 	var projects []string
-	if config.Decode(out, &projects, 8<<20) != nil || len(projects) > len(units) {
+	if config.Decode(out, &projects, 8<<20) != nil || len(projects) > len(projection.Checks) {
 		return nil, nil, "invalid affected graph output"
 	}
 	known := map[string]bool{}
-	for _, u := range units {
-		known[u.ID] = true
+	for _, c := range projection.Checks {
+		known[c.Name] = true
 	}
 	seen := map[string]bool{}
 	for _, id := range projects {
@@ -270,7 +273,7 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 	}
 	sort.Strings(projects)
 	dependencies := map[string][]string{}
-	for _, edge := range projection.Edges {
+	for _, edge := range projection.CheckEdges {
 		dependencies[edge[0]] = append(dependencies[edge[0]], edge[1])
 	}
 	return projects, dependencies, ""
@@ -278,7 +281,8 @@ func nxAffected(root string, units []catalog.Unit, changed []string, opts Option
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nxProjection, string) {
-	projection := nxProjection{Features: []nxFeature{}, Edges: [][2]string{}}
+	projection := nxProjection{Features: []nxFeature{}, Edges: [][2]string{},
+		Scopes: map[string][]string{}}
 	roots := map[string]string{}
 	byID := map[string]catalog.Unit{}
 	edges := map[[2]string]bool{}
@@ -287,18 +291,15 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		if r == "" {
 			return projection, "missing feature root"
 		}
-		if r == "." {
-			return projection, "shared root requires full selection"
-		}
 		if _, e := config.SafePath(root, r); e != nil {
 			return projection, "invalid feature root"
 		}
-		for other := range roots {
-			if other == r || strings.HasPrefix(r, other+"/") || strings.HasPrefix(other, r+"/") {
-				return projection, "overlapping feature roots"
-			}
+		if r != "." && roots[r] != "" {
+			return projection, "overlapping feature roots"
 		}
-		roots[r] = u.ID
+		if r != "." {
+			roots[r] = u.ID
+		}
 		byID[u.ID] = u
 		inputs := append(append(append([]string{}, u.Paths...), u.TestPaths...), u.Inputs...)
 		checks := []string{}
@@ -318,14 +319,7 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 		sort.Strings(checks)
 		projection.Features = append(projection.Features, nxFeature{Name: u.ID, Root: r, Inputs: slices.Compact(inputs), Checks: checks})
 	}
-	owner := func(rel string) string {
-		for r, id := range roots {
-			if rel == r || strings.HasPrefix(rel, r+"/") {
-				return id
-			}
-		}
-		return ""
-	}
+	owner := metadataOwner(roots, units)
 	// Read actual package references under every owned feature; lock inputs remain
 	// descriptor policy and changing any lock selects full before this adapter.
 	packages := map[string]string{}
@@ -481,6 +475,7 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 				}
 				if target != from {
 					edges[[2]string{from, target}] = true
+					scopedImport(&projection, byID[from], target, rel)
 				}
 			} else {
 				pkg := spec
@@ -498,6 +493,7 @@ func projectMetadata(ctx context.Context, root string, units []catalog.Unit) (nx
 				}
 				if target := packages[pkg]; target != "" && target != from {
 					edges[[2]string{from, target}] = true
+					scopedImport(&projection, byID[from], target, rel)
 				}
 			}
 		}

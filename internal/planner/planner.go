@@ -30,6 +30,8 @@ type Options struct {
 	Shard                              string
 	Admission, Quick, Qualified        bool
 	AdmittedOnly                       bool `json:"-"`
+	previous                           []catalog.Unit
+	expanded                           map[string]bool
 }
 
 // Invocation is one complete check/platform/variant/shard command contract.
@@ -55,6 +57,7 @@ type Result struct {
 
 var ErrInvalid = errors.New("invalid selection")
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
+var diffStatus = regexp.MustCompile(`^(?:[ACDMRTUXB]|[RCM](?:100|[0-9]{1,2}))$`)
 
 // Plan validates exact Git objects and selects work from a complete NUL-delimited diff.
 func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
@@ -70,6 +73,9 @@ func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
 		opts.Quick = true
 	}
 	if err := validateOptions(opts); err != nil {
+		return Result{}, err
+	}
+	if err := catalog.Validate(units); err != nil {
 		return Result{}, err
 	}
 	if opts.Quick {
@@ -91,17 +97,8 @@ func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
 	if !shaPattern.MatchString(opts.Base) || !shaPattern.MatchString(opts.SHA) {
 		return full(units, opts, "missing exact revision")
 	}
-	for _, sha := range []string{opts.Base, opts.SHA} {
-		if _, e := git(ctx, root, "cat-file", "-e", sha+"^{commit}"); e != nil {
-			return full(units, opts, "missing revision object")
-		}
-	}
-	if _, e := git(ctx, root, "merge-base", "--is-ancestor", opts.Base, opts.SHA); e != nil {
-		return full(units, opts, "base is not ancestor")
-	}
-	shallow, e := git(ctx, root, "rev-parse", "--is-shallow-repository")
-	if e != nil || strings.TrimSpace(string(shallow)) != "false" {
-		return full(units, opts, "incomplete repository")
+	if reason := revisionAvailability(ctx, root, opts); reason != "" {
+		return full(units, opts, reason)
 	}
 	raw, e := git(ctx, root, "diff", "--name-status", "-z", "--find-renames", opts.Base, opts.SHA, "--")
 	if e != nil {
@@ -110,6 +107,15 @@ func Plan(root string, units []catalog.Unit, opts Options) (Result, error) {
 	paths, e := DiffPaths(raw)
 	if e != nil {
 		return full(units, opts, "unrepresentable diff")
+	}
+	for _, revision := range []string{opts.Base, opts.SHA} {
+		loaded, err := catalog.LoadAtContext(ctx, root, revision, opts.Executables["git"])
+		if err != nil {
+			return Result{}, err
+		}
+		if revision == opts.Base {
+			opts.previous = loaded
+		}
 	}
 	return Select(root, units, paths, opts)
 }
@@ -134,7 +140,7 @@ func DiffPaths(raw []byte) ([]string, error) {
 	for i := 0; i < len(parts); {
 		status := parts[i]
 		i++
-		if status == "" {
+		if !diffStatus.MatchString(status) {
 			return nil, ErrInvalid
 		}
 		count := 1
@@ -224,7 +230,10 @@ func Select(root string, units []catalog.Unit, changed []string, opts Options) (
 			return full(units, opts, "shared lock or policy input")
 		}
 		owned := false
-		for _, u := range units {
+		for _, u := range append(slices.Clone(units), opts.previous...) {
+			if !isResidualOwner(u, units, p) && !matchAny(p, u.Inputs) {
+				continue
+			}
 			matchedCheck := false
 			for check, c := range u.Checks {
 				matches := matchAny(p, append(append(append([]string{}, c.Paths...), c.TestPaths...), c.Inputs...))
@@ -262,64 +271,24 @@ func Select(root string, units []catalog.Unit, changed []string, opts Options) (
 	if reason != "" {
 		return full(units, opts, reason)
 	}
-	selected := map[string]map[string]bool{}
-	for _, u := range units {
-		if !slices.Contains(affected, u.ID) {
-			continue
-		}
-		selected[u.ID] = map[string]bool{}
-		for check := range direct[u.ID] {
-			selected[u.ID][check] = true
-		}
-		global := false
-		for _, dependency := range append(append([]string{}, u.DependsOn...), u.OptionalContracts...) {
-			if slices.Contains(affected, dependency) {
-				global = true
-			}
-		}
-		declaredCheckDependency := false
-		for check, policy := range u.Checks {
-			for _, dependency := range policy.DependsOn {
-				if slices.Contains(affected, dependency) {
-					selected[u.ID][check] = true
-					declaredCheckDependency = true
-				}
-			}
-		}
-		// Undeclared metadata-derived edges conservatively retain the full consumer.
-		inferred := false
-		for _, dependency := range graphDependencies[u.ID] {
-			if !slices.Contains(affected, dependency) {
-				continue
-			}
-			classified := slices.Contains(u.DependsOn, dependency) || slices.Contains(u.OptionalContracts, dependency)
-			for _, policy := range u.Checks {
-				classified = classified || slices.Contains(policy.DependsOn, dependency)
-			}
-			if !classified {
-				inferred = true
-			}
-		}
-		if global || inferred || direct[u.ID] == nil && !declaredCheckDependency {
-			for check := range u.Checks {
-				selected[u.ID][check] = true
-			}
-		}
-	}
+	selected := selectedChecks(affected, units)
 	for id := range direct {
-		if selected[id] == nil {
+		if selected[id] == nil && slices.ContainsFunc(units,
+			func(u catalog.Unit) bool { return u.ID == id }) {
 			return full(units, opts, "graph omitted direct owner")
 		}
 	}
 	sort.Strings(seeds)
+	opts.expanded = dependencyExpansion(affected, graphDependencies)
 	r, e := expand(units, selected, changed, opts, false, nil)
 	r.Seeds = slices.Compact(seeds)
+	r.Reasons = selectionReasons(changed, affected, graphDependencies)
 	return r, e
 }
 func highRisk(p string) bool {
 	base := p[strings.LastIndex(p, "/")+1:]
 	switch base {
-	case "Cargo.lock", "Cargo.toml", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "go.sum", "go.mod", "rust-toolchain.toml", "rust-toolchain", "nx.json", "tsconfig.json", "composition.lock", "ci-unit.json":
+	case "Cargo.lock", "Cargo.toml", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "go.sum", "go.mod", "rust-toolchain.toml", "rust-toolchain", "nx.json", "tsconfig.json", "composition.lock":
 		return true
 	}
 	return strings.HasPrefix(p, ".github/") || strings.HasPrefix(p, "ci/")
@@ -338,6 +307,8 @@ func full(units []catalog.Unit, opts Options, reason string) (Result, error) {
 		return Result{}, err
 	}
 	opts.Units = nil
+	opts.Platforms, opts.Checks, opts.Variants = nil, nil, nil
+	opts.Shard, opts.Quick = "", false
 	return expand(units, nil, nil, opts, true, []string{reason})
 }
 func expand(units []catalog.Unit, selected map[string]map[string]bool, changed []string, opts Options, fallback bool, reasons []string) (Result, error) {
@@ -378,7 +349,8 @@ func expand(units []catalog.Unit, selected map[string]map[string]bool, changed [
 		}
 		// Platform-specific input ownership can narrow direct changes only.
 		c := findCheck(units, entry.Unit, entry.Check)
-		if selected != nil && containsPathOwner(units, enUnit(entry), changed) && len(c.PlatformInputs) > 0 && len(changed) > 0 {
+		if selected != nil && !opts.expanded[checkName(entry.Unit, entry.Check)] &&
+			containsPathOwner(units, enUnit(entry), changed) && len(c.PlatformInputs) > 0 && len(changed) > 0 {
 			if pats, ok := c.PlatformInputs[entry.Platform]; ok && !matchAnyList(changed, pats) && !commonChanged(c, changed) {
 				continue
 			}
