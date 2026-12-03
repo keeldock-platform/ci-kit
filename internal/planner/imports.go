@@ -14,7 +14,8 @@ func relativeTargets(root, name, source, spec string, files map[string]string) (
 	if entry, ok := resolveSource(name, files); ok {
 		return moduleTargets(source, spec, entry, files)
 	}
-	if stat, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); err == nil && stat.Mode().IsRegular() {
+	stat, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+	if err == nil && stat.Mode().IsRegular() {
 		return []string{name}, ""
 	}
 	return nil, "unresolved TypeScript input"
