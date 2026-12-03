@@ -68,6 +68,38 @@ func UserOnly(path string, isDir bool) bool {
 	return ok && native.Uid == uint32(os.Geteuid())
 }
 
+func privateHandle(file *os.File, directory bool) bool {
+	info, err := file.Stat()
+	if err != nil || info.IsDir() != directory || !directory && !info.Mode().IsRegular() {
+		return false
+	}
+	native, ok := info.Sys().(*syscall.Stat_t)
+	mode := os.FileMode(0o600)
+	if directory {
+		mode = 0o700
+	}
+	return ok && native.Uid == uint32(os.Geteuid()) && info.Mode().Perm() == mode
+}
+
+func protectHandle(file *os.File, directory bool) error {
+	info, err := file.Stat()
+	if err != nil || info.IsDir() != directory || !directory && !info.Mode().IsRegular() {
+		return ErrCapture
+	}
+	native, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || native.Uid != uint32(os.Geteuid()) {
+		return ErrCapture
+	}
+	mode := os.FileMode(0o600)
+	if directory {
+		mode = 0o700
+	}
+	if file.Chmod(mode) != nil || !privateHandle(file, directory) {
+		return ErrCapture
+	}
+	return nil
+}
+
 // Darwin returns EPERM when a group contains only unreaped exited members.
 // It is benign only after the direct child was reaped and an independent group
 // probe confirmed ESRCH. Live descendants or probe failure never satisfy this.

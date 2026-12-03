@@ -106,6 +106,13 @@ func MakePrivateDir(path string) error { return makePrivateDir(path) }
 // CreatePrivateFile creates a new user-only file without inherited Windows ACEs.
 func CreatePrivateFile(path string) (*os.File, error) { return privateFile(path) }
 
+// ProtectHandle applies and verifies custody without reopening an untrusted archive path.
+// The caller must create the handle exclusively through its pinned quarantine directory.
+func ProtectHandle(file *os.File, directory bool) error { return protectHandle(file, directory) }
+
+// PrivateHandle checks an already pinned handle, including protected Windows DACL readback.
+func PrivateHandle(file *os.File, directory bool) bool { return privateHandle(file, directory) }
+
 func stopUnadmitted(cmd *exec.Cmd) bool {
 	killErr := cmd.Process.Kill()
 	done := make(chan error, 1)
