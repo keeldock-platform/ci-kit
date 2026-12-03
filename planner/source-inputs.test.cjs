@@ -95,7 +95,7 @@ test('FileHandle parameters cannot silently hide reads', () => {
 });
 
 
-test('unresolved filesystem capabilities deny by default', () => {
+test('unresolved filesystem capabilities deny by default', async t => {
   const forms = [
     'const fs = process.getBuiltinModule("fs"); fs["read" + "FileSync"](input)',
     'const get = process.getBuiltinModule; const fs = get("fs"); fs.readFileSync(input)',
@@ -118,9 +118,11 @@ test('unresolved filesystem capabilities deny by default', () => {
     'import {getBuiltinModule as get} from "node:process"; get("fs")[key](input)',
   ];
   for (const form of forms) {
-    const result = extract(request({ 'alpha/test.ts':
-      'const input = new URL("../data/a.json", import.meta.url); ' + form,
-    'data/a.json': '{}' }));
-    assert.ok(result.unknown.length, form);
+    await t.test(form, () => {
+      const result = extract(request({ 'alpha/test.ts':
+        'const input = new URL("../data/a.json", import.meta.url); ' + form,
+      'data/a.json': '{}' }));
+      assert.ok(result.unknown.length, form);
+    });
   }
 });
