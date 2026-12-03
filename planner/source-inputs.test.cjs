@@ -64,3 +64,23 @@ test('reader aliases retain inputs and custom path operations remain unknown', (
   assert.ok(result.unknown.some(item => item.reason === 'dynamic file input'));
   assert.ok(!result.facts.some(fact => fact.input.endsWith('fake.json')));
 });
+
+test('filesystem API aliases, promises and streams cannot silently omit a read', () => {
+  const forms = [
+    'fs.createReadStream(input)', 'const read = fs.readFileSync; read(input)',
+    'fs.promises.readFile(input)', 'const p = fs.promises; p.readFile(input)',
+    'const {readFile: read} = fs.promises; read(input)',
+    'const handle = await fs.promises.open(input); await handle.readFile()',
+    'fs[operation](input)', 'const read = fs.customReader; read(input)',
+    'consume(fs)',
+  ];
+  for (const form of forms) {
+    const result = extract(request({ 'alpha/test.ts': 'import * as fs from "node:fs"; '
+      + 'const input = new URL("../data/a.json", import.meta.url); ' + form,
+    'data/a.json': '{}' }));
+    assert.ok(result.facts.some(f => f.input === 'data/a.json') || result.unknown.length, form);
+  }
+  const result = extract(request({ 'alpha/test.ts': 'import {readFile} from "node:fs/promises"; '
+    + 'await readFile(new URL("../data/a.json", import.meta.url));', 'data/a.json': '{}' }));
+  assert.ok(result.facts.some(f => f.input === 'data/a.json'));
+});

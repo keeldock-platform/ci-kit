@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { builtinModules } = require('node:module');
-const fileRead = /(?:^|\.)(?:readFileSync|readFile|openSync|readdirSync|readJson|readJsonFile)$/;
+const fileRead = /(?:^|\.)(?:readFileSync|readFile|createReadStream|open|openSync|readdir|readdirSync|readJson|readJsonFile)$/;
 
 function extract(request) {
   const bytes = fs.readFileSync(request.compiler);
@@ -172,6 +172,7 @@ function visitFile(state) {
         issue(name, 'unclassified module loader');
       }
     }
+    classifyFilesystemReference(state, node);
     if (ts.isPropertyAccessExpression(node) && node.expression.getText(source) === 'process.env') {
       issue(name, `environment input: ${node.name.text}`);
     }
@@ -197,6 +198,25 @@ function visitFile(state) {
     ts.forEachChild(node, visit);
   };
   visit(source);
+}
+
+function classifyFilesystemReference(state, node) {
+  const { ts, issue, name } = state;
+    if (ts.isIdentifier(node)) {
+      const operation = nodeOperation(state, node);
+      if (['fs', 'fs/promises'].includes(operation?.module)
+        && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)
+        && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
+        issue(name, 'filesystem API reference requires classification');
+      }
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const operation = nodeOperation(state, node);
+      if (['fs', 'fs/promises'].includes(operation?.module)
+        && (!fileRead.test(operation.member) || /(?:^|\.)(?:open|openSync)$/.test(operation.member))) {
+        issue(name, 'filesystem API requires classification');
+      }
+    }
 }
 
 function importResolver(state) {
@@ -280,16 +300,17 @@ function literalValues(state, symbols) {
   return value;
 }
 
-function nodeOperation(state, expression) {
+function nodeOperation(state, expression, seen = new Set()) {
   const { ts, checker } = state;
   const members = [];
-  while (ts.isPropertyAccessExpression(expression)) {
-    members.unshift(expression.name.text);
+  while (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
+    members.unshift(expression.name?.text || '*');
     expression = expression.expression;
   }
   const symbol = checker.getSymbolAtLocation(expression);
   const declaration = symbol?.declarations?.[0];
-  if (!declaration) return undefined;
+  if (!declaration || seen.has(declaration)) return undefined;
+  seen.add(declaration);
   let specifier, member;
   if (ts.isImportSpecifier(declaration)) {
     specifier = declaration.parent.parent.parent.moduleSpecifier;
@@ -303,8 +324,15 @@ function nodeOperation(state, expression) {
   } else {
     const variable = ts.isBindingElement(declaration) ? declaration.parent.parent : declaration;
     const initial = variable.initializer;
-    if (!initial || !ts.isCallExpression(initial) || initial.expression.getText() !== 'require') {
-      return undefined;
+    if (!initial) return undefined;
+    if (!ts.isCallExpression(initial) || initial.expression.getText() !== 'require') {
+      const operation = nodeOperation(state, initial, seen);
+      if (!operation) return undefined;
+      if (ts.isBindingElement(declaration)) {
+        members.unshift((declaration.propertyName || declaration.name).text);
+      }
+      return { module: operation.module,
+        member: [operation.member, ...members].filter(Boolean).join('.') };
     }
     if (checker.getSymbolAtLocation(initial.expression)) return undefined;
     specifier = initial.arguments[0];
