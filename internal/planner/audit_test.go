@@ -149,3 +149,15 @@ func TestAuditRefusesAnInputWithNoRealBasis(t *testing.T) {
 		t.Fatalf("unobserved declared input accepted: %+v", report)
 	}
 }
+
+func TestAuditUnownedObservationNeverDisappears(t *testing.T) {
+	u := unitOnly("plugin-alpha", "alpha", "linux-debian")
+	a := &graphAudit{}
+	a.record(u.ID, "", "alpha/tests/input.ts", "outside/data.json", "path-read")
+	report := compareAudit([]catalog.Unit{u}, a)
+	if report.Complete || !slices.ContainsFunc(report.Findings, func(f AuditFinding) bool {
+		return f.Kind == "unknown" && f.Reason == "unowned observed input: outside/data.json"
+	}) {
+		t.Fatalf("unowned input vanished: %+v", report)
+	}
+}

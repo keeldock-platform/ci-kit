@@ -57,6 +57,9 @@ type graphAudit struct {
 }
 
 func (a *graphAudit) record(from, to, source, input, kind string) {
+	if from == "" || to == "" {
+		a.unresolved(source, "unowned observed input: "+input)
+	}
 	if a.root != "" {
 		stat, err := os.Stat(filepath.Join(a.root, filepath.FromSlash(input)))
 		if err != nil || stat.IsDir() && kind != "directory-read" {
