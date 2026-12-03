@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -111,24 +110,7 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 			if edge.From != u.ID {
 				continue
 			}
-			covered := slices.Contains(declared, edge.To)
-			for name, check := range u.Checks {
-				if !matchAny(edge.Source, append(slices.Clone(check.Paths), check.TestPaths...)) {
-					continue
-				}
-				input := coversInput(edge, check.Inputs) || coversInput(edge, check.Paths) ||
-					coversInput(edge, check.TestPaths)
-				if covered || slices.Contains(check.DependsOn, edge.To) || input {
-					continue
-				}
-				kind := "missing-input"
-				if edge.To != "" && edge.To != u.ID {
-					kind = "missing-edge"
-				}
-				r.Findings = append(r.Findings, AuditFinding{Kind: kind, Unit: u.ID,
-					Check: name, Target: edge.To, Source: edge.Source, Input: edge.Input,
-					Reason: edge.Kind})
-			}
+			r.observation(u, edge, declared)
 		}
 	}
 	slices.SortFunc(r.Actual, func(a, b SourceEdge) int {
@@ -140,6 +122,34 @@ func compareAudit(units []catalog.Unit, a *graphAudit) AuditReport {
 	})
 	r.Findings = slices.Compact(r.Findings)
 	return r
+}
+
+func (r *AuditReport) observation(u catalog.Unit, edge SourceEdge, declared []string) {
+	mapped := false
+	covered := slices.Contains(declared, edge.To)
+	for name, check := range u.Checks {
+		if !matchAny(edge.Source, append(slices.Clone(check.Paths), check.TestPaths...)) {
+			continue
+		}
+		mapped = true
+		input := coversInput(edge, check.Inputs) || coversInput(edge, check.Paths) ||
+			coversInput(edge, check.TestPaths)
+		if covered || slices.Contains(check.DependsOn, edge.To) || input {
+			continue
+		}
+		kind := "missing-input"
+		if edge.To != "" && edge.To != u.ID {
+			kind = "missing-edge"
+		}
+		r.Findings = append(r.Findings, AuditFinding{Kind: kind, Unit: u.ID,
+			Check: name, Target: edge.To, Source: edge.Source, Input: edge.Input,
+			Reason: edge.Kind})
+	}
+	if !mapped {
+		r.Findings = append(r.Findings, AuditFinding{Kind: "uncovered-source",
+			Unit: u.ID, Target: edge.To, Source: edge.Source, Input: edge.Input,
+			Reason: "observed source has no check mapping"})
+	}
 }
 
 func (r *AuditReport) inputDeclarations(u catalog.Unit, check string, inputs []string) {
@@ -254,10 +264,9 @@ func (a *graphAudit) configuration(file, rel string) error {
 	if err != nil {
 		return err
 	}
-	pattern := `(?mi)^\s*(?:rustc[\w-]*|rustdoc|runner|[\w-]*credential[\w-]*)\s*=` +
-		`|^\s*\[alias\]`
-	unsafe := regexp.MustCompile(pattern).Match(raw) || strings.ContainsAny(string(raw), "\x00")
-	unsafe = unsafe || toolchain && regexp.MustCompile(`(?m)^\s*path\s*=`).Match(raw)
+	// No TOML parser is vendored. Only empty/comment-only Cargo config is provably
+	// inert; every other representation (including quoted/dotted keys) refuses.
+	unsafe := !safeCargoConfiguration(raw, toolchain)
 	if unsafe {
 		a.unresolved(rel, "executable Cargo configuration is unclassified")
 		a.cargoBlocked = true
