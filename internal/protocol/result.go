@@ -56,21 +56,27 @@ type Local struct {
 	LogDir      *string  `json:"log_dir"`
 	Data        any      `json:"data"`
 }
+// WorkBinding identifies one opaque execution in an authenticated private expected-work manifest.
+type WorkBinding struct {
+	ManifestSHA256 string `json:"manifest_sha256"`
+	Slot           string `json:"slot"`
+}
 type Result struct {
-	SchemaVersion     int        `json:"schema_version"`
-	CLIVersion        string     `json:"cli_version"`
-	Command           string     `json:"command"`
-	Scope             string     `json:"scope"`
-	State             string     `json:"state"`
-	OK                bool       `json:"ok"`
-	ExitCode          int        `json:"exit_code"`
-	AdmissionEligible bool       `json:"admission_eligible"`
-	Identity          Identity   `json:"identity"`
-	Coverage          Coverage   `json:"coverage"`
-	Stages            []Stage    `json:"stages"`
-	Error             *Error     `json:"error"`
-	Operation         *Operation `json:"operation"`
-	Local             *Local     `json:"local"`
+	SchemaVersion     int          `json:"schema_version"`
+	CLIVersion        string       `json:"cli_version"`
+	Command           string       `json:"command"`
+	Scope             string       `json:"scope"`
+	State             string       `json:"state"`
+	OK                bool         `json:"ok"`
+	ExitCode          int          `json:"exit_code"`
+	AdmissionEligible bool         `json:"admission_eligible"`
+	Identity          Identity     `json:"identity"`
+	Coverage          Coverage     `json:"coverage"`
+	Stages            []Stage      `json:"stages"`
+	Error             *Error       `json:"error"`
+	Operation         *Operation   `json:"operation"`
+	Local             *Local       `json:"local"`
+	Work              *WorkBinding `json:"work,omitempty"`
 }
 
 func New(command, version string, hosted bool) Result {
@@ -234,9 +240,22 @@ func (r Result) ValidateSemantics() error {
 			}
 		}
 	}
-	return nil
+	return r.validateWork()
 }
 func (r Result) Bytes() ([]byte, error) { return json.Marshal(r) }
+
+func (r Result) validateWork() error {
+	if r.Work == nil {
+		return nil
+	}
+	if r.Scope != "hosted" || !Digest(r.Work.ManifestSHA256) ||
+		!workSlot.MatchString(r.Work.Slot) {
+		return errors.New("invalid result")
+	}
+	return nil
+}
+
+var workSlot = regexp.MustCompile(`^s[0-9]{5}$`)
 
 func unique(ss []string) []string {
 	out := append([]string{}, ss...)

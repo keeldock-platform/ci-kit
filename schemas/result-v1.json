@@ -14,6 +14,11 @@
     "exit_code": {"type": "integer", "minimum": 0, "maximum": 8},
     "admission_eligible": {"type": "boolean"},
     "identity": {"$ref": "#/$defs/identity"},
+    "work": {"type":"object", "additionalProperties":false,
+      "required":["manifest_sha256","slot"], "properties":{
+        "manifest_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "slot":{"type":"string","pattern":"^s[0-9]{5}$"}
+      }},
     "coverage": {"type": "object", "additionalProperties": false,
       "required": ["expected_platforms","completed_platforms"],
       "properties": {
