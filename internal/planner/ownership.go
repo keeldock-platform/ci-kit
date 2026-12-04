@@ -14,8 +14,8 @@ type CensusRequest struct {
 	Executables    map[string]string
 }
 
-// FullCensus uses the planner's own residual/ownership rules for every immutable tracked path.
-// Unknown or multiply-owned inputs never become a successful classification receipt.
+// FullCensus uses the existing graph metadata owner's resolution for immutable tracked paths.
+// Overlapping glob scopes are normal for global inputs; they are not a new ownership policy.
 func FullCensus(ctx context.Context, request CensusRequest) (int, error) {
 	if ctx == nil || len(request.Units) == 0 || validateOwnedRoots(request.Units) != nil {
 		return 0, ErrInvalid
@@ -29,23 +29,15 @@ func FullCensus(ctx context.Context, request CensusRequest) (int, error) {
 	if len(paths) > 100000 {
 		return 0, ErrInvalid
 	}
-	exclusions := map[string][]string{}
+	roots := map[string]string{}
 	for _, unit := range request.Units {
-		for _, pattern := range nestedExclusions(unit, request.Units) {
-			exclusions[unit.ID] = append(exclusions[unit.ID], pattern[1:])
+		if unit.Root != "." {
+			roots[unit.Root] = unit.ID
 		}
 	}
+	owner := metadataOwner(roots, request.Units)
 	for _, path := range paths {
-		if ctx.Err() != nil || !safeTransport(path) {
-			return 0, ErrInvalid
-		}
-		owners := 0
-		for _, unit := range request.Units {
-			if !matchAny(path, exclusions[unit.ID]) && ownsPath(unit, path) {
-				owners++
-			}
-		}
-		if owners != 1 {
+		if ctx.Err() != nil || !safeTransport(path) || owner(path) == "" {
 			return 0, ErrInvalid
 		}
 	}
