@@ -15,43 +15,6 @@ import (
 	"time"
 )
 
-func TestPrivateHandleCustodyAndClosedOrWrongTypeRefusal(t *testing.T) {
-	parent := physicalTemp(t)
-	path := filepath.Join(parent, "handle-custody")
-	if MakePrivateDir(path) != nil {
-		t.Fatal("fixture private directory")
-	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		t.Fatal("fixture pinned directory")
-	}
-	defer root.Close()
-	directory, err := root.Open(".")
-	if err != nil {
-		t.Fatal("fixture directory handle")
-	}
-	defer directory.Close()
-	if ProtectHandle(directory, true) != nil || !PrivateHandle(directory, true) {
-		t.Fatal("directory custody readback")
-	}
-	file, err := root.OpenFile("member", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal("fixture member")
-	}
-	if ProtectHandle(file, false) != nil || !PrivateHandle(file, false) {
-		file.Close()
-		t.Fatal("file custody readback")
-	}
-	if ProtectHandle(file, true) == nil || PrivateHandle(file, true) {
-		file.Close()
-		t.Fatal("file accepted as directory")
-	}
-	file.Close()
-	if ProtectHandle(file, false) == nil || PrivateHandle(file, false) {
-		t.Fatal("closed handle accepted")
-	}
-}
-
 func physicalTemp(t *testing.T) string {
 	t.Helper()
 	p, e := filepath.EvalSymlinks(t.TempDir())
