@@ -13,14 +13,19 @@ import (
 	provider "github.com/keeldock-platform/ci-kit/internal/github"
 )
 
-func sourceFixture(t *testing.T) PlanRequest {
+func sourceFixture(t *testing.T, options ...string) PlanRequest {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "source")
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("existing Node required")
 	}
-	if err = exec.Command(node, "../../fixtures/synthetic/materialize.mjs", root).Run(); err != nil {
+	fixture := "../../fixtures/synthetic/materialize.mjs"
+	if len(options) == 1 && options[0] == "--unit-route" {
+		fixture = "../../fixtures/synthetic/unit-route.mjs"
+	}
+	arguments := []string{fixture, root, "success"}
+	if err = exec.Command(node, arguments...).Run(); err != nil {
 		t.Fatal("synthetic materialization")
 	}
 	root, err = filepath.EvalSymlinks(root)
