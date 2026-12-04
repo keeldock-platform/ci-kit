@@ -20,6 +20,8 @@ func decoded[T, R any](ctx context.Context, path string, limit int,
 
 func operation(ctx context.Context, name, path string) (any, error) {
 	switch name {
+	case "registration":
+		return decoded(ctx, path, 32768, unitexecution.RegistrationTuple)
 	case "tools":
 		return decoded(ctx, path, 8192, unitexecution.Tools)
 	case "plan":
