@@ -37,15 +37,29 @@ func TestFullFallbackNeverTruncatesLargeExecutionSet(t *testing.T) {
 	}
 }
 
-func TestUnknownReachIgnoresFeedbackRestrictions(t *testing.T) {
+func TestUnknownReachIgnoresCheckAndQuickRestrictionsButKeepsPlatforms(t *testing.T) {
 	units := []catalog.Unit{feature("plugin-alpha", "alpha"), feature("plugin-beta", "beta")}
 	opts := Options{Checks: []string{"unit"}, Platforms: []string{"linux-debian"}, Quick: true}
 	for _, paths := range [][]string{nil, {"unknown/input"}, {"Cargo.lock"}, {"runtime/Cargo.lock"},
 		{"package-lock.json"}, {"runtime/package-lock.json"}, {"rust-toolchain.toml"},
 		{".github/workflows/check.yml"}, {"ci/recipe.json"}, {"nx.json"}, {"alpha/bad,name"}} {
 		result, err := Select("", units, paths, opts)
-		if err != nil || !result.FullFallback || len(result.Selected) != 8 {
+		if err != nil || !result.FullFallback || len(result.Selected) != 4 {
 			t.Fatalf("incomplete fallback for %v: %v %v", paths, ids(result), err)
+		}
+		seen := map[string]bool{}
+		for _, item := range result.Selected {
+			if item.Platform != "linux-debian" {
+				t.Fatalf("fallback left the requested platform for %v: %v", paths, ids(result))
+			}
+			seen[item.Unit+"/"+item.Check] = true
+		}
+		for _, unit := range []string{"plugin-alpha", "plugin-beta"} {
+			for _, check := range []string{"lint", "unit"} {
+				if !seen[unit+"/"+check] {
+					t.Fatalf("fallback dropped %s %s for %v: %v", unit, check, paths, ids(result))
+				}
+			}
 		}
 	}
 	units[0].Checks["unit"] = catalog.Check{}
