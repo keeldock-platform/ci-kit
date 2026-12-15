@@ -25,3 +25,10 @@ failure. Admission retains fail-fast cancellation. Inside each pack, failed
 prerequisites stop dependent execution and trusted cleanup still runs. Full/affected/quick,
 variants, shards and local feedback remain available;
 affected qualification remains disabled until its required evidence exists.
+
+When a change is global (a shared lock or policy input, an unowned path, or an
+unavailable change classification) the planner falls back to the full selection:
+every unit, check and variant. A feedback run that requested platforms keeps that
+platform limit on the fallback, and the plan reason says the selection was full and
+limited to those platforms. An admitting run refuses a platform request and always
+covers every platform; an unknown platform name is refused on both paths.

@@ -322,8 +322,18 @@ func full(units []catalog.Unit, opts Options, reason string) (Result, error) {
 		return Result{}, err
 	}
 	opts.Units = nil
-	opts.Platforms, opts.Checks, opts.Variants = nil, nil, nil
+	// A global change still runs every unit, check and variant. A feedback run
+	// that asked for particular platforms keeps that limit; an admitting run
+	// never narrows and so always covers every platform.
+	platforms := opts.Platforms
+	if opts.Admission {
+		platforms = nil
+	}
+	opts.Platforms, opts.Checks, opts.Variants = platforms, nil, nil
 	opts.Shard, opts.Quick = "", false
+	if len(platforms) > 0 {
+		reason += "; full selection limited to platforms " + strings.Join(platforms, ",")
+	}
 	return expand(units, nil, nil, opts, true, []string{reason})
 }
 func expand(units []catalog.Unit, selected map[string]map[string]bool, changed []string, opts Options, fallback bool, reasons []string) (Result, error) {
