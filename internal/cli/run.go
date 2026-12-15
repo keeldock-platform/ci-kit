@@ -187,7 +187,12 @@ func (a *app) run() *cobra.Command {
 				if command.TimeoutSeconds > 0 && time.Duration(command.TimeoutSeconds)*time.Second < bound {
 					bound = time.Duration(command.TimeoutSeconds) * time.Second
 				}
-				res, e := process.Run(unitctx, process.Spec{Root: origins[inv.Unit], Cwd: command.Cwd, Argv: argv, ResultDir: filepath.Join(logRoot, fmt.Sprintf("%04d-%04d", i, j)), Env: env, Timeout: bound})
+				cwd, e := process.DescriptorCwd(command.Cwd)
+				if e != nil {
+					cancel()
+					return gh.Fail(3, "policy_refused")
+				}
+				res, e := process.Run(unitctx, process.Spec{Root: origins[inv.Unit], Cwd: cwd, Argv: argv, ResultDir: filepath.Join(logRoot, fmt.Sprintf("%04d-%04d", i, j)), Env: env, Timeout: bound})
 				a.result.Local.ChildExit = protocol.Ptr(res.ExitCode)
 				if res.Signal != "" {
 					a.result.Local.ChildSignal = &res.Signal

@@ -88,7 +88,11 @@ func runPack(ctx context.Context, root, private, platform string, units []catalo
 
 	run := func(runCtx context.Context, cmd catalog.Command, source string) int {
 		index++
-		argv, cwd, env, err := adapter.Wrap(append([]string{}, cmd.Argv...), source, cmd.Cwd)
+		descriptorCwd, err := process.DescriptorCwd(cmd.Cwd)
+		if err != nil {
+			return 2
+		}
+		argv, cwd, env, err := adapter.Wrap(append([]string{}, cmd.Argv...), source, descriptorCwd)
 		if err != nil {
 			return 2
 		}

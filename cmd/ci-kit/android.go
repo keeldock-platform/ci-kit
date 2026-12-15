@@ -358,16 +358,20 @@ func (s androidState) executionContext(ctx context.Context) context.Context { re
 func androidCommandRunner(state androidState, index, captureControls *int) func(context.Context, catalog.Command, string) int {
 	return func(runCtx context.Context, cmd catalog.Command, root string) int {
 		*index++
+		cwd, e := process.DescriptorCwd(cmd.Cwd)
+		if e != nil {
+			return 2
+		}
 		argv, e := absoluteExecutable(append([]string{}, cmd.Argv...))
 		if e != nil {
-			process.RetainAttempt(runCtx, process.Spec{Argv: cmd.Argv, Root: root, Cwd: cmd.Cwd}, e)
+			process.RetainAttempt(runCtx, process.Spec{Argv: cmd.Argv, Root: root, Cwd: cwd}, e)
 			return 2
 		}
 		timeout := time.Duration(cmd.TimeoutSeconds) * time.Second
 		if timeout == 0 {
 			timeout = 20 * time.Minute
 		}
-		r, e := process.Run(runCtx, process.Spec{Argv: argv, Root: root, Cwd: cmd.Cwd, ResultDir: filepath.Join(state.CaptureDirectory, "android-unit-"+strconv.Itoa(*index)), Timeout: timeout, Env: map[string]string{"ANDROID_SERIAL": "emulator-5554"}})
+		r, e := process.Run(runCtx, process.Spec{Argv: argv, Root: root, Cwd: cwd, ResultDir: filepath.Join(state.CaptureDirectory, "android-unit-"+strconv.Itoa(*index)), Timeout: timeout, Env: map[string]string{"ANDROID_SERIAL": "emulator-5554"}})
 		if r.TimedOut {
 			return 4
 		}
