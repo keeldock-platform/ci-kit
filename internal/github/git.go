@@ -33,7 +33,7 @@ func Git(ctx context.Context, root string, limit int, args ...string) ([]byte, e
 		return nil, Fail(3, "policy_refused")
 	}
 	argv := append([]string{p, "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "diff.external=", "-C", root}, args...)
-	res, e := process.Run(ctx, process.Spec{Root: root, Cwd: ".", Argv: argv, ResultDir: filepath.Join(dir, "capture"), Timeout: 30 * time.Second, OutputLimit: int64(limit), Env: map[string]string{"PATH": filepath.Dir(p)}})
+	res, e := process.Run(ctx, process.Spec{Root: root, Cwd: ".", Argv: argv, Arg0: "git", ResultDir: filepath.Join(dir, "capture"), Timeout: 30 * time.Second, OutputLimit: int64(limit), Env: map[string]string{"PATH": filepath.Dir(p)}})
 	if e != nil || res.ExitCode != 0 {
 		return nil, Fail(3, "policy_refused")
 	}

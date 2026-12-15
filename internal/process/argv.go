@@ -68,3 +68,17 @@ func validateArgv(argv []string) error {
 	}
 	return nil
 }
+
+// validateArg0 accepts an empty name or a bare file name. The name is vetted with the same
+// interpreter rules as the executable, so a name never unlocks a form the kit refuses.
+func validateArg0(s Spec) error {
+	name := s.Arg0
+	if name == "" {
+		return nil
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return ErrInvalid
+	}
+	named := append([]string{filepath.Join(filepath.Dir(s.Argv[0]), name)}, s.Argv[1:]...)
+	return validateArgv(named)
+}

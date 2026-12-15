@@ -52,6 +52,9 @@ func TestProcessFixture(t *testing.T) {
 		fmt.Print(args[1])
 		fmt.Fprint(os.Stderr, args[1])
 		os.Exit(0)
+	case "argv0":
+		fmt.Print(filepath.Base(os.Args[0]))
+		os.Exit(0)
 	case "exit":
 		os.Exit(23)
 	case "crash":

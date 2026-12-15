@@ -28,7 +28,7 @@ func RunTool(ctx context.Context, s Spec, tool string, extra map[string]string) 
 }
 
 func validateTool(s Spec, tool string, extra map[string]string) error {
-	if tool != androidTool || s.Cwd != "." || len(s.Argv) != 2 {
+	if tool != androidTool || s.Cwd != "." || len(s.Argv) != 2 || s.Arg0 != "" {
 		return ErrInvalid
 	}
 	exe := strings.TrimSuffix(strings.ToLower(filepath.Base(s.Argv[0])), ".exe")

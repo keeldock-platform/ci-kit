@@ -91,7 +91,7 @@ func privateCommand(ctx context.Context, dir, name string, args ...string) ([]by
 		dirs = append(dirs, "/usr/bin", "/bin")
 	}
 	env["PATH"] = strings.Join(dirs, string(os.PathListSeparator))
-	result, e := process.Run(ctx, process.Spec{Root: physical, Cwd: ".", Argv: append([]string{exe}, args...), ResultDir: filepath.Join(private, "run"), Timeout: 90 * time.Second, OutputLimit: 8 << 20, Env: env})
+	result, e := process.Run(ctx, process.Spec{Root: physical, Cwd: ".", Argv: append([]string{exe}, args...), Arg0: name, ResultDir: filepath.Join(private, "run"), Timeout: 90 * time.Second, OutputLimit: 8 << 20, Env: env})
 	if e != nil || result.ExitCode != 0 || !result.CleanupComplete || result.Overflow || result.TimedOut {
 		return nil, ErrInvalid
 	}

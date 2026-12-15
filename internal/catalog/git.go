@@ -59,7 +59,7 @@ func objectCommand(ctx context.Context, root string, limit int, args ...string) 
 		return nil, ErrInvalid
 	}
 	env := map[string]string{"PATH": filepath.Dir(gitPath), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_TERMINAL_PROMPT": "0"}
-	result, e := process.Run(ctx, process.Spec{Root: physical, Cwd: ".", Argv: append([]string{gitPath, "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", physical}, args...), ResultDir: filepath.Join(private, "run"), Timeout: 30 * time.Second, OutputLimit: int64(limit), Env: env})
+	result, e := process.Run(ctx, process.Spec{Root: physical, Cwd: ".", Arg0: "git", Argv: append([]string{gitPath, "--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", physical}, args...), ResultDir: filepath.Join(private, "run"), Timeout: 30 * time.Second, OutputLimit: int64(limit), Env: env})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

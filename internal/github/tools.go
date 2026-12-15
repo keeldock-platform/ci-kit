@@ -27,7 +27,7 @@ func ToolVersion(ctx context.Context, root, name string) (string, error) {
 	if e != nil {
 		return "", Fail(2, "configuration")
 	}
-	res, e := process.Run(ctx, process.Spec{Root: root, Cwd: ".", Argv: []string{p, "--version"}, ResultDir: filepath.Join(dir, "capture"), Timeout: 10 * time.Second, OutputLimit: 64 << 10, Env: map[string]string{"PATH": filepath.Dir(p)}})
+	res, e := process.Run(ctx, process.Spec{Root: root, Cwd: ".", Argv: []string{p, "--version"}, Arg0: name, ResultDir: filepath.Join(dir, "capture"), Timeout: 10 * time.Second, OutputLimit: 64 << 10, Env: map[string]string{"PATH": filepath.Dir(p)}})
 	if e != nil || res.ExitCode != 0 {
 		return "", Fail(2, "configuration")
 	}

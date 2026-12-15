@@ -31,6 +31,10 @@ type Spec struct {
 	Env                         map[string]string
 	Timeout, Grace, ReapTimeout time.Duration
 	OutputLimit                 int64
+
+	// Arg0 is the name the child sees as argv[0]. Argv[0] stays the file that runs; Arg0 lets
+	// a multi-call binary reached through a symlink (a rustup proxy) dispatch on its tool name.
+	Arg0 string
 }
 type Result struct {
 	ExitCode                  int
@@ -168,7 +172,7 @@ func run(parent context.Context, s Spec, authority map[string]string) (res Resul
 	res.ExitCode = -1
 	defer func() { retainCapture(parent, s, res, ret) }()
 	res.CleanupComplete = true
-	if validateArgv(s.Argv) != nil || s.Timeout <= 0 || s.Timeout > 6*time.Hour {
+	if validateArgv(s.Argv) != nil || validateArg0(s) != nil || s.Timeout <= 0 || s.Timeout > 6*time.Hour {
 		return res, ErrInvalid
 	}
 	cwd, e := SafePath(s.Root, s.Cwd)
@@ -248,6 +252,9 @@ func run(parent context.Context, s Spec, authority map[string]string) (res Resul
 	}
 	defer nul.Close()
 	cmd := exec.Command(s.Argv[0], s.Argv[1:]...)
+	if s.Arg0 != "" {
+		cmd.Args[0] = s.Arg0
+	}
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.Stdin = nul
