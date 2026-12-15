@@ -36,7 +36,7 @@ def check(root, paths, legacy, owner_text=None, role="kit"):
             failures.append('misplaced_file')
         if name.startswith('.github/actions/') and len(p.parts) > 4:
             failures.append('misplaced_file')
-        if name.startswith('cmd/') and len(p.parts) > 2 and p.parts[1] not in {'kd-ci','ci-kit','kd-ci-credential','ci-candidate'}:
+        if name.startswith('cmd/') and len(p.parts) > 2 and p.parts[1] not in {'kd-ci','ci-kit','kd-ci-credential','ci-candidate','unit-control'}:
             failures.append('misplaced_file')
         if name.startswith('internal/') and len(p.parts) > 2 and not re.fullmatch('[a-z][a-z0-9_]*',p.parts[1]):
             failures.append('misplaced_file')

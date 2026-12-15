@@ -35,8 +35,10 @@ jobs:
           GOTOOLCHAIN: local
           REVIEWED_KIT_SHA: ${{ inputs.kit_sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
+          CI_TYPESCRIPT_COMPILER: ${{ runner.temp }}/policy-tools/typescript/typescript.js
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/policy-tools/ast-grep-bin:$PATH"
           go test ./...
           go vet ./...
           python3 -B -m unittest discover -s tests/integration -p 'test_*.py'
